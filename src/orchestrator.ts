@@ -83,6 +83,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   let footerRevision: number | undefined
   let runningSince: number | undefined
   let countedTurn = false
+  // A handoff tool may switch the live route before its author's message ends.
+  let turnPhase: Phase | undefined
   let ui: Preferences = { statusBar: true }
   const allowances = new Map<string, Allowance>()
   const cancelled = new Map<string, true>()
@@ -580,7 +582,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     if (!active) return
     if (message.role !== 'assistant') return
     countedTurn = true
-    if (!completedAssistant(message) || phase !== 'execute') return
+    if (!completedAssistant(message) || turnPhase === 'plan' || phase !== 'execute') return
     completeExecutorResponse(ctx, hasToolCall(message))
   })
 
@@ -588,6 +590,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     if (ctx.agent.kind !== 'main') return
     sync(ctx, true, true, false)
     countedTurn = false
+    turnPhase = active ? phase : undefined
     if (!active) return
     runningSince = Date.now()
     refreshFooter(ctx)
@@ -597,8 +600,9 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     if (ctx.agent.kind !== 'main') return
     sync(ctx, false, true, false)
     if (!active) return
-    if (!countedTurn && completedAssistant(message) && phase === 'execute')
+    if (!countedTurn && completedAssistant(message) && turnPhase !== 'plan' && phase === 'execute')
       completeExecutorResponse(ctx, hasToolCall(message))
+    turnPhase = undefined
     countedTurn = false
     runningSince = undefined
     refreshFooter(ctx)

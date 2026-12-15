@@ -391,6 +391,32 @@ it('rejects virtual targets, unavailable roles, missing auth and stale off route
   await expect(collect(good)).rejects.toThrow('select orchestrator/auto')
 })
 
+it.each(['message_end', 'turn_end'])(
+  'excludes the Planner handoff from the 30 replies via %s',
+  async (end) => {
+    const h = await start()
+    const finish = (name: string) => {
+      const message = { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', name }] }
+      if (end === 'message_end') h.emit('message_end', { message })
+      h.emit('turn_end', { message })
+    }
+    h.emit('turn_start')
+    await handoff(h, 'exit_plan_mode', 'exit', 'run')
+    finish('exit_plan_mode')
+    expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 0 })
+    for (let count = 1; count <= 29; count++) {
+      h.emit('turn_start')
+      finish('read')
+      expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count })
+    }
+    expect(h.sentMessages).toHaveLength(0)
+    h.emit('turn_start')
+    finish('read')
+    expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
+    expect(h.sentMessages).toHaveLength(1)
+  },
+)
+
 it('triggers automatic planner review at 30 responses but not at 29 or on failures', async () => {
   const h = await start()
   await handoff(h, 'exit_plan_mode', 'exit-1', 'run')
