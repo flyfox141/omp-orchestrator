@@ -1,0 +1,55 @@
+# OMP Orchestrator
+
+[English](README.md)
+
+**Planner** 负责调查和规划，**Executor** 负责改代码、跑检查。两个模型在同一条 OMP 会话里交接，都能看到计划、工具结果和审查反馈。
+
+## 快速开始
+
+建议使用 OMP 19.6.1，先在 OMP 中完成两个模型的认证。模型供应商可能收到项目内容，调用费用按各自的计费规则计算。
+
+请先禁用或卸载注册了 `orchestrator/auto` 的旧插件，包括 `omp-fusion-lite`。
+
+```sh
+omp plugin install github:flyfox141/omp-orchestrator
+omp plugin list
+omp
+```
+
+进入 OMP 后依次运行以下命令。在设置菜单中选择两个普通模型。
+
+```text
+/orchestrator setup
+/model orchestrator/auto
+/orchestrator status
+```
+
+可在空目录中试试这个任务。
+
+> 规划一个从标准输入读取整数并求和的 Python 命令行工具。交给 Executor 实现，测试空输入和负数，然后交回 Planner 审查测试结果。
+
+## 协作方式
+
+Planner 把计划文本放在 `exit_plan_mode(plan)` 里，展开会话中的交接记录即可查看。交接本身不会在项目里创建文件。如果需要 `PLAN.md`，请在请求中说明，Executor 会按 Planner 确定的内容写入文件。
+
+新请求从 Planner 开始。它可以直接回答，也可以通过 `exit_plan_mode` 提交计划。Executor 完成任务或需要决策时，用 `enter_plan_mode` 交回报告。连续完成 30 次模型响应后，会自动交还 Planner 审查。一次响应可以包含多个工具调用。
+
+Planner 可以派发 `scout`、`reviewer` 和 `security-reviewer`。插件将这些助手限制为只读调查和汇报，禁止执行 Shell 命令。Executor 不能派发 OMP 子代理。这些限制作用于 OMP 工具，Executor 仍可按宿主权限运行命令。
+
+模型角色依次回退到 `planner → lead → task` 和 `executor → sidekick → smol`。用 `/orchestrator planner` 或 `/orchestrator executor` 单独更换一个模型。
+
+用 `/orchestrator ui` 调整显示， `/orchestrator usage` 查看费用， `/orchestrator language zh` 切换到中文。用 `/orchestrator off` 返回 Planner 模型。
+
+可独立安装，也能和 [omp-fusion](https://github.com/flyfox141/omp-fusion) 同时安装。
+
+## 开发
+
+Node.js 24 · pnpm 11
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+```
+
+[Apache-2.0](LICENSE) · [署名](NOTICE)

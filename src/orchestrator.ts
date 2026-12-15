@@ -1,0 +1,872 @@
+import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+import { settings } from '@oh-my-pi/pi-coding-agent'
+import { bi, load, save } from './preferences.js'
+import { orchestratorCompletions, orchestratorHelp, visibility } from './menu.js'
+import {
+  allowedTool,
+  childSpawnDenial,
+  childToolDenial,
+  completedAssistant,
+  deniedDispatch,
+  ENTER,
+  EXIT,
+  HANDOFF,
+  hasToolCall,
+  helperTask,
+  isHelper,
+  MAX_EXECUTOR_RESPONSES,
+  PHASE_MARKER,
+  rolePayload,
+  spawnDenial,
+  wakesAgent,
+} from './policy.js'
+import {
+  identityOf,
+  isOrchestrator,
+  isVirtual,
+  orchestratorRoots,
+  registerRouteProvider,
+  type Phase,
+  type RouteRecord,
+} from './provider.js'
+import { orchestratorGuidance, phasePrompt } from './prompts.js'
+import { RECORD, registerHandoffTools, type TranscriptMemory } from './rendering.js'
+import {
+  readOrchestratorRoles,
+  resolveRole,
+  writeOrchestratorRoles,
+  type OrchestratorPair,
+  type ResolvedRole,
+} from './roles.js'
+import { routeKeys, sessionRoot } from './session.js'
+import { animationInterval, renderStatus } from './status.js'
+import { orchestratorUsage } from './usage.js'
+
+// Entry types keep their historical names so sessions written by omp-fusion-lite restore unchanged.
+const STATE = 'omp-fusion-lite.orchestrator.state'
+const UI = 'omp-fusion-lite.orchestrator.ui'
+interface SavedState {
+  phase: Phase
+  count: number
+  review?: boolean
+}
+interface Allowance {
+  kind: string
+  version: number
+  key: string
+}
+interface Preferences {
+  statusBar: boolean
+}
+
+export function registerOrchestrator(pi: ExtensionAPI): void {
+  load()
+  let specs: OrchestratorPair = {}
+  let planner: ResolvedRole | undefined, executor: ResolvedRole | undefined
+  let active = false
+  let phase: Phase = 'plan'
+  let count = 0
+  let review = false
+  let version = 0
+  let pickVersion = 0
+  let missingNotified = false
+  let rolesResolved = false
+  let roleRevision: unknown
+  let ownedTool: string | undefined
+  let published: RouteRecord | undefined
+  let watch: ReturnType<ExtensionContext['setInterval']> | undefined
+  let latestCtx: ExtensionContext | undefined
+  let footerTimer: ReturnType<ExtensionContext['setInterval']> | undefined
+  let footerCtx: ExtensionContext | undefined
+  let footerText: string | undefined
+  let footerCadence: number | undefined
+  let footerRevision: number | undefined
+  let runningSince: number | undefined
+  let countedTurn = false
+  let ui: Preferences = { statusBar: true }
+  const allowances = new Map<string, Allowance>()
+  const cancelled = new Map<string, true>()
+  const batches = new Map<string, { size: number; handoff: boolean }>()
+  const transcript: TranscriptMemory = registerHandoffTools(pi, executeHandoff)
+  const retired = new Set<string>()
+  let ownedKeys: string[] = []
+  function cancelPending() {
+    for (const id of allowances.keys()) {
+      cancelled.set(id, true)
+      if (cancelled.size > 200) cancelled.delete(cancelled.keys().next().value!)
+    }
+    allowances.clear()
+  }
+
+  let root: string | undefined
+  let childRoot: string | undefined
+  let readOnlyChild = false
+  function detachRoute() {
+    if (root && orchestratorRoots.get(root) === published) orchestratorRoots.delete(root)
+    root = undefined
+    published = undefined
+  }
+  function publishRoute(ctx: ExtensionContext) {
+    if (!active) {
+      detachRoute()
+      return
+    }
+    const nextRoot = sessionRoot(ctx)
+    if (root !== nextRoot) detachRoute()
+    root = nextRoot
+    const keys = routeKeys(ctx)
+    for (const key of ownedKeys) if (!keys.includes(key)) retired.add(key)
+    for (const key of keys) retired.delete(key)
+    ownedKeys = keys
+    if (!published) {
+      published = { ctx, phase, planner, executor, active: true, keys, retired }
+      orchestratorRoots.set(root, published)
+    } else Object.assign(published, { ctx, phase, planner, executor, keys })
+  }
+
+  // OMP's shared API registry can invoke the provider installed by a child instance, so the
+  // owning route is resolved per call: by the root a child reported, or by this main session.
+  const publishModel = registerRouteProvider(pi, () => {
+    const record = childRoot ? orchestratorRoots.get(childRoot) : published
+    return record
+  })
+  function refreshSelection(ctx: ExtensionContext) {
+    if (!active) return
+    const target = ctx.models.list().find(isOrchestrator)
+    const current = ctx.models.current()
+    if (
+      target &&
+      current &&
+      isOrchestrator(current) &&
+      (current.contextWindow !== target.contextWindow ||
+        current.maxTokens !== target.maxTokens ||
+        current.maxContextWindow !== target.maxContextWindow)
+    )
+      void pi.setModel(target).catch(() => ctx.ui.notify('/model orchestrator/auto', 'warning'))
+  }
+
+  function appendState() {
+    const data: SavedState = review ? { phase, count, review: true } : { phase, count }
+    pi.appendEntry(STATE, data)
+  }
+  async function applyOwnedTools(ctx: ExtensionContext) {
+    const current = pi.getActiveTools()
+    const wanted = active ? (phase === 'plan' ? EXIT : ENTER) : undefined
+    const others = current.filter((name) => HANDOFF[name] && name !== wanted)
+    const hasWanted = wanted === undefined || current.includes(wanted)
+    if (hasWanted && others.length === 0) {
+      ownedTool = wanted
+      return
+    }
+    const next = current.filter((name) => !HANDOFF[name])
+    if (wanted) next.push(wanted)
+    try {
+      await pi.setActiveTools(next)
+      ownedTool = wanted
+    } catch {
+      ctx.ui.notify(
+        bi('无法更新编排器工具权限', 'Could not update Orchestrator tool availability.'),
+        'warning',
+      )
+    }
+  }
+  function stopFooterTimer() {
+    if (footerTimer !== undefined && footerCtx) footerCtx.clearTimer(footerTimer)
+    footerTimer = undefined
+  }
+  function clearFooter() {
+    stopFooterTimer()
+    if (footerText !== undefined && footerCtx) footerCtx.ui.setStatus('orchestrator', undefined)
+    footerText = undefined
+    footerCtx = undefined
+  }
+  function refreshFooter(ctx: ExtensionContext) {
+    if (ctx.agent.kind !== 'main' || ctx.mode !== 'tui') return
+    if (!active || !ui.statusBar) {
+      clearFooter()
+      return
+    }
+    footerCtx = ctx
+    if (footerCadence === undefined || footerRevision !== settings.revision) {
+      footerRevision = settings.revision
+      const next = animationInterval()
+      if (footerTimer !== undefined && footerCadence !== next) stopFooterTimer()
+      footerCadence = next
+    }
+    const now = Date.now()
+    const tick = footerCadence ? Math.floor(now / footerCadence) : 0
+    const frames = ctx.ui.theme.symbols.activityFrames
+    const spinner = frames[tick % frames.length]
+    const phaseLabel =
+      phase === 'plan'
+        ? bi('规划', 'planner')
+        : bi('执行 ', 'executor ') + count + '/' + MAX_EXECUTOR_RESPONSES
+    const text =
+      renderStatus({
+        models: {
+          planner: planner?.id ?? specs.planner ?? bi('未配置', 'unset'),
+          executor: executor?.id ?? specs.executor ?? bi('未配置', 'unset'),
+        },
+        roles: {
+          planner: { running: phase === 'plan' && runningSince !== undefined, since: runningSince },
+          executor: {
+            running: phase === 'execute' && runningSince !== undefined,
+            since: runningSince,
+          },
+        },
+        spinner,
+        now,
+      }) +
+      ' · ' +
+      phaseLabel
+    if (text !== footerText) ctx.ui.setStatus('orchestrator', text)
+    footerText = text
+    if (runningSince !== undefined) {
+      footerTimer ??= ctx.setInterval(() => refreshFooter(ctx), footerCadence || 200)
+    } else stopFooterTimer()
+  }
+
+  function sync(ctx: ExtensionContext, updateTools = true, persistReset = true, refreshRoles = true) {
+    if (ctx.agent.kind !== 'main') {
+      if (published) detachRoute()
+      active = false
+      return
+    }
+    latestCtx = ctx
+    const enabled = isOrchestrator(ctx.models.current())
+    const nextSpecs = readOrchestratorRoles()
+    const revision = settings.revision
+    if (
+      refreshRoles ||
+      !rolesResolved ||
+      revision !== roleRevision ||
+      nextSpecs.planner !== specs.planner ||
+      nextSpecs.executor !== specs.executor
+    ) {
+      specs = nextSpecs
+      planner = resolveRole(ctx, specs.planner)
+      executor = resolveRole(ctx, specs.executor)
+      rolesResolved = true
+      roleRevision = revision
+    }
+    if (!enabled) {
+      if (active) {
+        cancelPending()
+        pickVersion++
+        active = false
+        phase = 'plan'
+        count = 0
+        review = false
+        runningSince = undefined
+        countedTurn = false
+        missingNotified = false
+        if (persistReset) appendState()
+        void applyOwnedTools(ctx)
+        detachRoute()
+        clearFooter()
+      } else if (ownedTool !== undefined) void applyOwnedTools(ctx)
+      if (refreshRoles) publishModel(planner, executor)
+      return
+    }
+    if (!active) active = true
+    const missing = !planner || !executor
+    if (missing && !missingNotified) {
+      missingNotified = true
+      ctx.ui.notify(
+        bi(
+          '请用 /orchestrator setup 设置规划与执行模型',
+          'Choose planner and executor models with /orchestrator setup.',
+        ),
+        'warning',
+      )
+    } else if (!missing) missingNotified = false
+    publishRoute(ctx)
+    const changedMetadata = publishModel(planner, executor)
+    if (refreshRoles || changedMetadata) refreshSelection(ctx)
+    if (updateTools) void applyOwnedTools(ctx)
+    refreshFooter(ctx)
+  }
+
+  function resetForNewRequest() {
+    const changed = phase !== 'plan' || count !== 0 || review
+    phase = 'plan'
+    count = 0
+    review = false
+    runningSince = undefined
+    countedTurn = false
+    if (changed) appendState()
+  }
+
+  function recordPayload(details: { phase: Phase; review?: boolean }, context = false) {
+    const content = details.review
+      ? bi(
+          '自动审查：执行器已完成 30 次响应，控制权返回规划者。',
+          'Automatic review: executor completed 30 responses; control returned to planner.',
+        )
+      : bi('规划者接管，当前为只读规划。', 'Planner engaged for read-only planning.')
+    return {
+      customType: RECORD,
+      content,
+      display: true,
+      excludeFromContext: !context,
+      details,
+    }
+  }
+
+  function pendingEnter(ctx: ExtensionContext) {
+    const key = sessionRoot(ctx)
+    for (const pending of allowances.values())
+      if (pending.kind === ENTER && pending.version === version && pending.key === key) return true
+    return false
+  }
+  function completeExecutorResponse(ctx: ExtensionContext, hasToolCalls: boolean) {
+    if (!active || phase !== 'execute' || pendingEnter(ctx)) return
+    count++
+    if (count >= MAX_EXECUTOR_RESPONSES) {
+      phase = 'plan'
+      count = 0
+      review = true
+      appendState()
+      publishRoute(ctx)
+      void applyOwnedTools(ctx)
+      pi.sendMessage(
+        recordPayload({ phase: 'plan', review: true }, true),
+        hasToolCalls ? { triggerTurn: false } : { triggerTurn: true, deliverAs: 'nextTurn' },
+      )
+    } else {
+      appendState()
+    }
+    refreshFooter(ctx)
+  }
+
+  async function executeHandoff(kind: string, toolCallId: string, params: unknown, ctx: ExtensionContext) {
+    const payload = rolePayload(kind, params)
+    if (!payload) throw Error(kind + ' requires a non-empty ' + (kind === EXIT ? 'plan' : 'report') + '.')
+    if (ctx.agent.kind !== 'main') throw Error('Orchestrator handoff is only available in the main session.')
+    if (cancelled.delete(toolCallId))
+      throw Error('Orchestrator: handoff cancelled by a session or batch transition.')
+    sync(ctx, false)
+    if (!active || !isOrchestrator(ctx.models.current())) throw Error('Orchestrator: not active')
+    const key = sessionRoot(ctx)
+    const allowance = allowances.get(toolCallId)
+    if (allowance) {
+      allowances.delete(toolCallId)
+      if (allowance.kind !== kind || allowance.version !== version || allowance.key !== key)
+        throw Error('Orchestrator: handoff cancelled by a session transition.')
+    } else if (kind === EXIT ? phase !== 'plan' : phase !== 'execute') {
+      throw Error(
+        kind === EXIT
+          ? 'Orchestrator: exit_plan_mode is only valid in planning.'
+          : 'Orchestrator: enter_plan_mode is only valid during execution.',
+      )
+    }
+    if (kind === EXIT) {
+      if (!executor || isVirtual(executor.model))
+        throw Error('Orchestrator: executor role unavailable. Run /orchestrator setup.')
+      if (!planner || isVirtual(planner.model))
+        throw Error('Orchestrator: planner role unavailable. Run /orchestrator setup.')
+      phase = 'execute'
+      count = 0
+      review = false
+      appendState()
+      publishRoute(ctx)
+      await applyOwnedTools(ctx)
+      refreshFooter(ctx)
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: 'Plan accepted. Execution mode is active for the next request. Implement the plan; call enter_plan_mode with a concise report when done, blocked, or ready for review.',
+          },
+        ],
+        details: { phase: 'execute', plan: payload },
+      }
+    }
+    if (!planner || isVirtual(planner.model))
+      throw Error('Orchestrator: planner role unavailable. Run /orchestrator setup.')
+    if (!executor || isVirtual(executor.model))
+      throw Error('Orchestrator: executor role unavailable. Run /orchestrator setup.')
+    phase = 'plan'
+    count = 0
+    review = false
+    appendState()
+    publishRoute(ctx)
+    await applyOwnedTools(ctx)
+    refreshFooter(ctx)
+    return {
+      content: [
+        {
+          type: 'text' as const,
+          text: 'Control returned to the Planner for the next request. The report has been recorded.',
+        },
+      ],
+      details: { phase: 'plan', report: payload },
+    }
+  }
+
+  pi.on('assistant_message', ({ message }, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    cancelPending()
+    batches.clear()
+    const calls = message.content.flatMap((block) =>
+      block.type === 'toolCall' ? [{ id: block.id, name: block.name }] : [],
+    )
+    const handoff = calls.some((call) => HANDOFF[call.name])
+    for (const call of calls) batches.set(call.id, { size: calls.length, handoff })
+  })
+
+  pi.on('before_subagent_spawn', (event, ctx) => {
+    if (ctx.agent.kind !== 'main') return childSpawnDenial(readOnlyChild)
+    if (!isOrchestrator(ctx.models.current())) return
+    return spawnDenial(event, active, phase)
+  })
+
+  pi.on('tool_call', (event, ctx) => {
+    const name = event.toolName
+    if (ctx.agent.kind !== 'main') return childToolDenial(name, event.input, readOnlyChild)
+    sync(ctx, false, true, false)
+    if (!active || !isOrchestrator(ctx.models.current())) {
+      if (HANDOFF[name])
+        return {
+          block: true,
+          reason: bi(
+            '请选择 orchestrator/auto 后使用编排器交接工具',
+            'Select orchestrator/auto before using Orchestrator handoff tools.',
+          ),
+        }
+      return
+    }
+    const batch = batches.get(event.toolCallId)
+    if (batch && batch.handoff && batch.size > 1)
+      return {
+        block: true,
+        reason: bi(
+          '交接工具必须单独调用；混合工具批次已拒绝',
+          'Handoff tools must be called alone; mixed tool batches are blocked.',
+        ),
+      }
+    if (HANDOFF[name]) {
+      if (batch && batch.size > 1)
+        return {
+          block: true,
+          reason: bi(
+            '交接工具必须单独调用；混合工具批次已拒绝',
+            'Handoff tools must be called alone; mixed tool batches are blocked.',
+          ),
+        }
+      if (name === EXIT && phase !== 'plan')
+        return {
+          block: true,
+          reason: bi('exit_plan_mode 只能在规划阶段调用', 'exit_plan_mode is only valid in planning.'),
+        }
+      if (name === ENTER && phase !== 'execute')
+        return {
+          block: true,
+          reason: bi('enter_plan_mode 只能在执行阶段调用', 'enter_plan_mode is only valid during execution.'),
+        }
+      const payload = rolePayload(name, event.input)
+      if (!payload)
+        return {
+          block: true,
+          reason: bi(
+            name + ' 需要非空的 ' + (name === EXIT ? 'plan' : 'report'),
+            name + ' requires a non-empty ' + (name === EXIT ? 'plan' : 'report') + '.',
+          ),
+        }
+      if (name === EXIT && (!executor || isVirtual(executor.model)))
+        return {
+          block: true,
+          reason: bi(
+            '执行模型不可用，请用 /orchestrator setup 设置',
+            'Executor role unavailable. Run /orchestrator setup.',
+          ),
+        }
+      if (name === ENTER && (!planner || isVirtual(planner.model)))
+        return {
+          block: true,
+          reason: bi(
+            '规划模型不可用，请用 /orchestrator setup 设置',
+            'Planner role unavailable. Run /orchestrator setup.',
+          ),
+        }
+      if (name === EXIT && (!planner || isVirtual(planner.model)))
+        return {
+          block: true,
+          reason: bi(
+            '规划模型不可用，请用 /orchestrator setup 设置',
+            'Planner role unavailable. Run /orchestrator setup.',
+          ),
+        }
+      if (name === ENTER && (!executor || isVirtual(executor.model)))
+        return {
+          block: true,
+          reason: bi(
+            '执行模型不可用，请用 /orchestrator setup 设置',
+            'Executor role unavailable. Run /orchestrator setup.',
+          ),
+        }
+      const key = sessionRoot(ctx)
+      if (allowances.has(event.toolCallId))
+        return {
+          block: true,
+          reason: bi('重复交接调用已拒绝', 'Duplicate handoff call blocked.'),
+        }
+      for (const pending of allowances.values())
+        if (pending.version === version && pending.key === key)
+          return {
+            block: true,
+            reason: bi('已有交接调用待执行', 'Another handoff transition is already pending.'),
+          }
+      allowances.set(event.toolCallId, { kind: name, version, key })
+      return
+    }
+    if (name === 'task' && (phase !== 'plan' || !helperTask(event.input))) return deniedDispatch()
+    if (phase === 'execute' && (name === 'wait' || wakesAgent(name, event.input))) return deniedDispatch()
+    if (!allowedTool(phase, name))
+      return {
+        block: true,
+        reason: bi(
+          '规划者只读，可读取、搜索或派发只读助手；请生成计划并调用 exit_plan_mode',
+          'Planner is read-only. Inspect or delegate read-only work, then call exit_plan_mode.',
+        ),
+      }
+    return
+  })
+
+  pi.on('before_agent_start', (event, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    sync(ctx, false)
+    if (!active || event.reason === 'revive') return
+    cancelPending()
+    resetForNewRequest()
+    publishRoute(ctx)
+    refreshFooter(ctx)
+    const guidance = orchestratorGuidance()
+    const base = Array.isArray(event.systemPrompt) ? event.systemPrompt : []
+    const result = {
+      systemPrompt: [...base, guidance],
+      message: recordPayload({ phase: 'plan' }),
+    }
+    return applyOwnedTools(ctx).then(() => result)
+  })
+
+  pi.on('context', (event, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    sync(ctx, false, true, false)
+    if (!active) return
+    const messages = event.messages.filter((message) => {
+      if (
+        message.role === 'developer' &&
+        typeof message.content === 'string' &&
+        message.content.startsWith(PHASE_MARKER)
+      )
+        return false
+      if (message.role === 'custom' && 'customType' in message && message.customType === RECORD) return false
+      return true
+    })
+    messages.push({
+      role: 'developer',
+      content: phasePrompt(phase, count, review),
+      attribution: 'agent',
+      synthetic: true,
+      timestamp: Date.now(),
+    })
+    return { messages }
+  })
+
+  pi.on('message_end', ({ message }, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    sync(ctx, false, true, false)
+    if (!active) return
+    if (message.role !== 'assistant') return
+    countedTurn = true
+    if (!completedAssistant(message) || phase !== 'execute') return
+    completeExecutorResponse(ctx, hasToolCall(message))
+  })
+
+  pi.on('turn_start', (_, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    sync(ctx, true, true, false)
+    countedTurn = false
+    if (!active) return
+    runningSince = Date.now()
+    refreshFooter(ctx)
+  })
+
+  pi.on('turn_end', ({ message }, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    sync(ctx, false, true, false)
+    if (!active) return
+    if (!countedTurn && completedAssistant(message) && phase === 'execute')
+      completeExecutorResponse(ctx, hasToolCall(message))
+    countedTurn = false
+    runningSince = undefined
+    refreshFooter(ctx)
+  })
+
+  function restore(event: { type: string }, ctx: ExtensionContext) {
+    if (ctx.agent.kind !== 'main') {
+      childRoot = sessionRoot(ctx)
+      readOnlyChild ||= isHelper(ctx.agent, orchestratorRoots, childRoot)
+      return
+    }
+    version++
+    pickVersion++
+    cancelPending()
+    batches.clear()
+    runningSince = undefined
+    countedTurn = false
+    let savedUi: { statusBar?: boolean } | undefined
+    let savedState: SavedState | undefined
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== 'custom') continue
+      if (entry.customType === UI) {
+        const data = entry.data as { statusBar?: unknown } | undefined
+        savedUi = { statusBar: data?.statusBar !== false }
+      }
+      if (entry.customType === STATE) {
+        const data = entry.data as { phase?: unknown; count?: unknown; review?: unknown } | undefined
+        if (
+          data &&
+          (data.phase === 'plan' || data.phase === 'execute') &&
+          typeof data.count === 'number' &&
+          Number.isFinite(data.count) &&
+          data.count >= 0
+        )
+          savedState = {
+            phase: data.phase,
+            count: Math.floor(data.count),
+            review: data.review === true,
+          }
+      }
+    }
+    ui = { statusBar: savedUi?.statusBar !== false }
+    if (isOrchestrator(ctx.models.current()) && savedState) {
+      phase = savedState.phase
+      count = savedState.count
+      review = savedState.review === true
+    } else {
+      phase = 'plan'
+      count = 0
+      review = false
+    }
+    const nextKeys = routeKeys(ctx)
+    for (const key of ownedKeys) if (!nextKeys.includes(key)) retired.add(key)
+    sync(ctx, true, false)
+    if (ctx.mode === 'tui' && event.type === 'session_start')
+      watch ??= ctx.setInterval(() => {
+        if (latestCtx) sync(latestCtx, true, true, false)
+      }, 400)
+  }
+  pi.on('session_start', restore)
+  pi.on('session_switch', restore)
+  pi.on('session_branch', restore)
+  pi.on('session_tree', restore)
+  pi.on('session_clear', (_, ctx) => {
+    if (ctx.agent.kind !== 'main') return
+    version++
+    pickVersion++
+    cancelPending()
+    batches.clear()
+    phase = 'plan'
+    count = 0
+    review = false
+    runningSince = undefined
+    countedTurn = false
+    sync(ctx, true)
+  })
+  pi.on('session_shutdown', (_, ctx) => {
+    version++
+    pickVersion++
+    cancelPending()
+    batches.clear()
+    transcript.clear()
+    runningSince = undefined
+    countedTurn = false
+    active = false
+    if (watch !== undefined) ctx.clearTimer(watch)
+    watch = undefined
+    latestCtx = undefined
+    clearFooter()
+    if (ownedTool !== undefined) void applyOwnedTools(ctx)
+    for (const key of ownedKeys) retired.add(key)
+    ownedKeys = []
+    detachRoute()
+  })
+
+  async function updateRoles(ctx: ExtensionContext, pair: OrchestratorPair) {
+    try {
+      await writeOrchestratorRoles(pair)
+      sync(ctx, true)
+      return true
+    } catch {
+      ctx.ui.notify(
+        bi('无法保存 OMP 角色，请检查 config.yml', 'Could not save OMP roles. Check config.yml.'),
+        'error',
+      )
+      return false
+    }
+  }
+  function roleSelector(ctx: ExtensionContext, spec: string | undefined, choice: string) {
+    const resolved = resolveRole(ctx, spec)
+    return resolved?.id === choice ? resolved.selector : choice
+  }
+  function modelChoices(ctx: ExtensionContext) {
+    const models = ctx.models.list().filter((model) => !isVirtual(model))
+    return models
+      .map((model) => ({ label: identityOf(model), description: model.name ?? '' }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }
+  function shortModel(spec?: string) {
+    return spec?.split(':')[0]?.split('/').at(-1) ?? 'off'
+  }
+
+  pi.registerCommand('orchestrator', {
+    description: bi(
+      'Orchestrator：规划者与执行者自动交接。模型、状态与设置',
+      'Orchestrator: automatic planner/executor handoffs. Models, status and settings',
+    ),
+    getArgumentCompletions: (prefix) =>
+      orchestratorCompletions(prefix, {
+        status: active ? 'on' : 'off',
+        planner: shortModel(planner?.selector ?? specs.planner),
+        executor: shortModel(executor?.selector ?? specs.executor),
+        language: bi('中文', 'English'),
+        ui: visibility(ui.statusBar),
+      }),
+    async handler(args, ctx) {
+      if (ctx.agent.kind !== 'main') return
+      const action = args.trim()
+      sync(ctx, true)
+      if (!action || action === 'status') {
+        const current = ctx.models.current()
+        return ctx.ui.notify(
+          [
+            'Orchestrator ' + (active ? 'on' : 'off') + ' · ' + (current ? identityOf(current) : '—'),
+            'Planner ' + (planner?.selector ?? specs.planner ?? '—'),
+            'Executor ' + (executor?.selector ?? specs.executor ?? '—'),
+            bi('阶段 ', 'Phase ') +
+              (phase === 'plan' ? bi('规划', 'plan') : bi('执行', 'execute')) +
+              (phase === 'execute' ? ' · ' + count + '/' + MAX_EXECUTOR_RESPONSES : ''),
+            bi('状态栏', 'Status bar') + ' ' + visibility(ui.statusBar),
+            bi('会话费用 /orchestrator usage', 'Session costs: /orchestrator usage'),
+          ].join(' · ') + (!action ? '\n\n' + orchestratorHelp() : ''),
+          'info',
+        )
+      }
+      if (action === 'language' || action.startsWith('language ')) {
+        const choose = action === 'language'
+        const picked = choose
+          ? await ctx.ui.select('Language / 语言', [
+              { label: 'en', description: 'English' },
+              { label: 'zh', description: '简体中文' },
+            ])
+          : action.slice(9).trim()
+        if (!picked) return
+        if (picked !== 'en' && picked !== 'zh')
+          return ctx.ui.notify('/orchestrator language [en | zh]', 'warning')
+        try {
+          save({ language: picked })
+        } catch {
+          return ctx.ui.notify(
+            bi(
+              '无法保存 orchestrator.json，请检查文件格式和权限',
+              'Cannot save orchestrator.json. Check the file format and permissions.',
+            ),
+            'error',
+          )
+        }
+        publishModel(planner, executor)
+        refreshFooter(ctx)
+        const ids = transcript.ids()
+        if (ids.length) ctx.ui.refreshTranscript(ids)
+        return ctx.ui.notify(bi('已切换为中文', 'Language set to English.'), 'info')
+      }
+      if (action === 'usage') return ctx.ui.notify(await orchestratorUsage(ctx), 'info')
+      if (action === 'ui') {
+        const versionAtPick = ++pickVersion
+        const choice = await ctx.ui.select(
+          bi('状态栏（现在是', 'Footer status bar (currently ') + visibility(ui.statusBar) + bi('）', ')'),
+          [
+            { label: 'on', description: bi('显示', 'Show') },
+            { label: 'off', description: bi('隐藏', 'Hide') },
+          ],
+        )
+        if (!choice || versionAtPick !== pickVersion) return
+        if (choice !== 'on' && choice !== 'off') return ctx.ui.notify('/orchestrator ui', 'warning')
+        ui = { statusBar: choice === 'on' }
+        pi.appendEntry(UI, ui)
+        refreshFooter(ctx)
+        return ctx.ui.notify(bi('状态栏', 'Status bar: ') + visibility(ui.statusBar), 'info')
+      }
+      if (action === 'off') {
+        pickVersion++
+        if (active) {
+          const target = planner?.model ?? executor?.model
+          if (!target || !(await pi.setModel(target)))
+            return ctx.ui.notify(
+              bi('请用 /model 选择普通模型', 'Choose a regular model with /model.'),
+              'warning',
+            )
+        }
+        sync(ctx, true)
+        return ctx.ui.notify(bi('Orchestrator 已关闭', 'Orchestrator off'), 'info')
+      }
+      if (action === 'forget') {
+        if (!(await updateRoles(ctx, { planner: undefined, executor: undefined }))) return
+        return ctx.ui.notify(
+          bi(
+            '已清除编排器角色，回退到 lead→task / sidekick→smol',
+            'Orchestrator roles removed. Fallback: lead → task / sidekick → smol.',
+          ),
+          'info',
+        )
+      }
+      if (action === 'setup' || action === 'planner' || action === 'executor') {
+        const choices = modelChoices(ctx)
+        if (!choices.length) return ctx.ui.notify(bi('没有可选模型', 'No models available.'), 'warning')
+        const versionAtPick = ++pickVersion
+        const current = readOrchestratorRoles()
+        let nextPlanner: string | undefined
+        let nextExecutor: string | undefined
+        if (action === 'setup' || action === 'planner') {
+          const choice = await ctx.ui.select(bi('选择规划模型', 'Select the planner model'), choices)
+          if (versionAtPick !== pickVersion || !choice) return
+          if (!resolveRole(ctx, choice))
+            return ctx.ui.notify(bi('规划模型不可用', 'Planner model unavailable.'), 'warning')
+          nextPlanner = roleSelector(ctx, current.planner, choice)
+        }
+        if (action === 'setup' || action === 'executor') {
+          const choice = await ctx.ui.select(bi('选择执行模型', 'Select the executor model'), choices)
+          if (versionAtPick !== pickVersion || !choice) return
+          if (!resolveRole(ctx, choice))
+            return ctx.ui.notify(bi('执行模型不可用', 'Executor model unavailable.'), 'warning')
+          nextExecutor = roleSelector(ctx, current.executor, choice)
+        }
+        const pair: OrchestratorPair = {}
+        if (nextPlanner !== undefined) pair.planner = nextPlanner
+        if (nextExecutor !== undefined) pair.executor = nextExecutor
+        if (!(await updateRoles(ctx, pair))) return
+        return ctx.ui.notify(
+          [
+            active
+              ? 'Orchestrator on'
+              : bi('用 /model 选择 orchestrator/auto', 'Select orchestrator/auto in /model'),
+            'Planner ' + (specs.planner ?? '—'),
+            'Executor ' + (specs.executor ?? '—'),
+          ].join(' · '),
+          'info',
+        )
+      }
+      return ctx.ui.notify(
+        bi('没有 /orchestrator ', 'Unknown command: /orchestrator ') +
+          action +
+          bi(' 这个子命令。\n', '\n') +
+          orchestratorHelp(),
+        'warning',
+      )
+    },
+  })
+
+  publishModel(planner, executor)
+}

@@ -1,0 +1,35 @@
+{
+  "name": "omp-orchestrator",
+  "version": "0.1.0",
+  "description": "Switch between a read-only Planner and an Executor in a single OMP conversation.",
+  "repository": "github:flyfox141/omp-orchestrator",
+  "keywords": [
+    "omp",
+    "omp-plugin",
+    "orchestrator",
+    "subagents"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "omp": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-ai": "19.4.11",
+    "@oh-my-pi/pi-coding-agent": "19.4.11",
+    "@types/node": "^22.20.0",
+    "typescript": "^5.9.2",
+    "vitest": "^4.1.8"
+  }
+}

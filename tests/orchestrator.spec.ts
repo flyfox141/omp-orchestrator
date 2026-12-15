@@ -1,0 +1,958 @@
+import { it, expect, afterEach, vi } from 'vitest'
+import { stripVTControlCharacters as plain } from 'node:util'
+import { host, roles } from './host.js'
+import orchestrator from '../src/index.js'
+
+const STATE = 'omp-fusion-lite.orchestrator.state'
+const UI = 'omp-fusion-lite.orchestrator.ui'
+const RECORD = 'omp-fusion-lite.orchestrator.record'
+const hosts: Array<ReturnType<typeof host>> = []
+
+afterEach(() => {
+  for (const h of hosts.splice(0)) h.emit('session_shutdown')
+})
+
+function install(
+  pair: {
+    planner?: string
+    executor?: string
+    lead?: string
+    sidekick?: string
+  } = {},
+) {
+  const h = host()
+  hosts.push(h)
+  roles.lead = pair.lead ?? 'magpie/lead'
+  roles.sidekick = pair.sidekick ?? 'magpie/worker'
+  if (pair.planner !== undefined) roles.planner = pair.planner
+  if (pair.executor !== undefined) roles.executor = pair.executor
+  orchestrator(h.pi)
+  return h
+}
+async function start(pair: { planner?: string; executor?: string; lead?: string; sidekick?: string } = {}) {
+  const h = install({
+    planner: pair.planner ?? 'magpie/lead',
+    executor: pair.executor ?? 'magpie/worker',
+    ...pair,
+  })
+  await h.setModel(h.orchestrator)
+  await h.emit('before_agent_start', { systemPrompt: ['base'] })
+  return h
+}
+function states(h: ReturnType<typeof host>) {
+  return h.entries.filter((entry: any) => entry.type === 'custom' && entry.customType === STATE) as Array<{
+    type: string
+    customType: string
+    data: { phase: string; count: number; review?: boolean }
+  }>
+}
+async function collect(
+  h: ReturnType<typeof host>,
+  extra: Record<string, unknown> = {},
+  context: Record<string, unknown> = { messages: [] },
+) {
+  const provider = h.providers.get('orchestrator')
+  expect(provider).toBeDefined()
+  const events: unknown[] = []
+  for await (const event of provider.streamSimple({ provider: 'orchestrator', id: 'auto' }, context, {
+    sessionId: h.sessionId,
+    ...extra,
+  }))
+    events.push(event)
+  return events
+}
+async function callTool(
+  h: ReturnType<typeof host>,
+  name: string,
+  id: string,
+  input: Record<string, unknown>,
+) {
+  const tool = h.tools.get(name)
+  expect(tool).toBeDefined()
+  return tool.execute(id, input, undefined, undefined, h.ctx)
+}
+async function handoff(
+  h: ReturnType<typeof host>,
+  name: 'exit_plan_mode' | 'enter_plan_mode',
+  id: string,
+  text: string,
+) {
+  const field = name === 'exit_plan_mode' ? 'plan' : 'report'
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id, name, arguments: { [field]: text } }],
+    },
+  })
+  expect(h.emit('tool_call', { toolCallId: id, toolName: name, input: { [field]: text } })).toBeUndefined()
+  return callTool(h, name, id, { [field]: text })
+}
+function promptOf(result: any) {
+  const developer = result.messages.at(-1)
+  expect(developer.role).toBe('developer')
+  return developer.content as string
+}
+
+it('routes planner, executor and handback to real targets with independent effort and auth', async () => {
+  const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
+  expect(h.activeTools()).toEqual([
+    'read',
+    'write',
+    'edit',
+    'bash',
+    'task',
+    'grep',
+    'glob',
+    'find',
+    'exit_plan_mode',
+  ])
+  expect(h.ctx.ui.notify.mock.calls.filter((call: any[]) => call[1] === 'warning')).toHaveLength(0)
+  const initial = await h.emit('context', { messages: [{ role: 'user', content: 'hello' }] })
+  expect(promptOf(initial)).toContain('Current role: Planner')
+  expect(initial.messages[0]).toEqual({ role: 'user', content: 'hello' })
+  expect(initial.messages.at(-1)).toMatchObject({
+    role: 'developer',
+    synthetic: true,
+  })
+
+  const controller = new AbortController()
+  const contextTools = [
+    { name: 'read' },
+    { name: 'write' },
+    { name: 'edit' },
+    { name: 'lsp' },
+    { name: 'ast_grep' },
+    { name: 'task' },
+    { name: 'wait' },
+    { name: 'eval' },
+    { name: 'exit_plan_mode' },
+    { name: 'enter_plan_mode' },
+  ]
+  h.aiScript.next = { events: [{ type: 'text', text: 'plan' }] }
+  const planned = await collect(h, { signal: controller.signal }, { messages: [], tools: contextTools })
+  expect(planned).toEqual([{ type: 'text', text: 'plan' }])
+  expect(
+    ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
+      (tool) => tool.name,
+    ),
+  ).toEqual(['read', 'ast_grep', 'task', 'wait', 'exit_plan_mode'])
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
+    apiKey: 'key/magpie/lead',
+    reasoning: 'low',
+    signal: controller.signal,
+  })
+  expect(h.ctx.modelRegistry.getApiKey).toHaveBeenCalledWith(h.models[0], h.sessionId, {
+    signal: controller.signal,
+  })
+
+  const exitResult = await handoff(h, 'exit_plan_mode', 'exit-1', 'Edit the module and test it')
+  expect(exitResult.details).toEqual({ phase: 'execute', plan: 'Edit the module and test it' })
+  expect(h.activeTools()).toEqual([
+    'read',
+    'write',
+    'edit',
+    'bash',
+    'task',
+    'grep',
+    'glob',
+    'find',
+    'enter_plan_mode',
+  ])
+  const executing = await h.emit('context', { messages: [] })
+  expect(promptOf(executing)).toContain('Current role: Executor')
+  expect(promptOf(executing)).toContain('0/30')
+
+  h.aiScript.next = { events: [{ type: 'text', text: 'done' }] }
+  await collect(h, {}, { messages: [], tools: contextTools })
+  expect(
+    ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
+      (tool) => tool.name,
+    ),
+  ).toEqual(['read', 'write', 'edit', 'lsp', 'ast_grep', 'eval', 'enter_plan_mode'])
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
+    apiKey: 'key/magpie/worker',
+    reasoning: 'high',
+  })
+
+  const enterResult = await handoff(h, 'enter_plan_mode', 'enter-1', 'Edited and tested')
+  expect(enterResult.details).toEqual({ phase: 'plan', report: 'Edited and tested' })
+  expect(h.activeTools()).toEqual([
+    'read',
+    'write',
+    'edit',
+    'bash',
+    'task',
+    'grep',
+    'glob',
+    'find',
+    'exit_plan_mode',
+  ])
+  expect(promptOf(await h.emit('context', { messages: [] }))).toContain('Current role: Planner')
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
+    apiKey: 'key/magpie/lead',
+    reasoning: 'low',
+  })
+})
+
+it('checks whole Planner batches and blocks Executor dispatch including eval and agent wakeups', async () => {
+  const h = await start()
+  const call = (toolName: string, input = {}) => h.emit('tool_call', { toolName, input, toolCallId: 'a' })
+  const spawn = (agent: string, invocationKind = 'task') =>
+    h.emit('before_subagent_spawn', { agent, invocationKind })
+  const helpers = ['scout', 'reviewer', 'security-reviewer']
+  for (const agent of helpers) {
+    expect(call('task', { agent })).toBeUndefined()
+    expect(spawn(agent)).toBeUndefined()
+  }
+  expect(call('wait')).toBeUndefined()
+  expect(call('task', { tasks: helpers.map((agent) => ({ agent })) })).toBeUndefined()
+  for (const item of [
+    {},
+    { agent: 'task' },
+    { agent: 'sonic' },
+    { agent: 'fusion-sidekick' },
+    { agent: 'scout', tools: ['write'] },
+  ])
+    expect(call('task', { tasks: [{ agent: 'scout' }, item] })).toMatchObject({ block: true })
+  expect(spawn('task')).toMatchObject({ block: true })
+  expect(spawn('scout', 'eval')).toMatchObject({ block: true })
+  await handoff(h, 'exit_plan_mode', 'exit', 'edit')
+  expect(call('task', { agent: 'scout' })).toMatchObject({ block: true })
+  expect(call('wait')).toMatchObject({ block: true })
+  expect(call('write', { path: 'agent://Scout' })).toMatchObject({ block: true })
+  expect(call('write', { path: 'file.ts' })).toBeUndefined()
+  for (const agent of helpers) expect(spawn(agent)).toMatchObject({ block: true })
+  expect(spawn('task', 'eval')).toMatchObject({ block: true })
+  await handoff(h, 'enter_plan_mode', 'enter', 'done')
+  expect(spawn('reviewer')).toBeUndefined()
+  // Another plugin's virtual model is an ordinary model to the Orchestrator: it stays off.
+  await h.setModel(h.foreign)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  expect(spawn('task')).toBeUndefined()
+  expect(call('write', { path: 'agent://Scout' })).toBeUndefined()
+  expect(h.activeTools()).not.toContain('exit_plan_mode')
+})
+
+it('limits Planner helpers to inspection and yield, and leaves unrelated child sessions alone', async () => {
+  const h = await start()
+  const reviewer = () => {
+    const child = install()
+    Object.assign(child.ctx.agent, { kind: 'sub', name: 'reviewer', id: 'Review' })
+    child.emit('session_start')
+    return (toolName: string) => child.emit('tool_call', { toolName, input: {} })
+  }
+  const call = reviewer()
+  expect(call('read')).toBeUndefined()
+  expect(call('yield')).toBeUndefined()
+  for (const name of ['task', 'bash', 'lsp', 'write', 'edit'])
+    expect(call(name)).toMatchObject({ block: true })
+  // A helper spawned before the route went away keeps its restrictions for the life of the child.
+  await h.cmd('orchestrator', 'off')
+  expect(call('bash')).toMatchObject({ block: true })
+  expect(reviewer()('bash')).toBeUndefined()
+  // Children that are not Planner helpers belong to their own host: only handoff tools are refused.
+  const other = install()
+  Object.assign(other.ctx.agent, { kind: 'sub', name: 'task', id: 'Worker' })
+  other.emit('session_start')
+  expect(other.emit('tool_call', { toolName: 'bash', input: {} })).toBeUndefined()
+  expect(other.emit('tool_call', { toolName: 'exit_plan_mode', input: { plan: 'x' } })).toMatchObject({
+    block: true,
+  })
+  expect(other.emit('before_subagent_spawn', { agent: 'scout', invocationKind: 'task' })).toBeUndefined()
+})
+
+it('blocks mixed handoff batches, wrong roles, invalid payloads and duplicate calls', async () => {
+  const h = await start()
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'edit-1', name: 'edit', arguments: {} },
+        { type: 'toolCall', id: 'exit-1', name: 'exit_plan_mode', arguments: { plan: 'x' } },
+      ],
+    },
+  })
+  expect(h.emit('tool_call', { toolCallId: 'edit-1', toolName: 'edit', input: { path: 'x' } })).toMatchObject(
+    { block: true },
+  )
+  expect(
+    h.emit('tool_call', {
+      toolCallId: 'exit-1',
+      toolName: 'exit_plan_mode',
+      input: { plan: 'x' },
+    }),
+  ).toMatchObject({ block: true })
+  expect(h.activeTools()).toContain('exit_plan_mode')
+  expect(states(h)).toHaveLength(0)
+
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'x' } }],
+    },
+  })
+  expect(
+    h.emit('tool_call', { toolCallId: 'read-1', toolName: 'read', input: { path: 'x' } }),
+  ).toBeUndefined()
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'lsp-1', name: 'lsp', arguments: {} }],
+    },
+  })
+  expect(h.emit('tool_call', { toolCallId: 'lsp-1', toolName: 'lsp', input: {} })).toMatchObject({
+    block: true,
+  })
+
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'enter-1', name: 'enter_plan_mode', arguments: { report: 'x' } }],
+    },
+  })
+  expect(
+    h.emit('tool_call', {
+      toolCallId: 'enter-1',
+      toolName: 'enter_plan_mode',
+      input: { report: 'x' },
+    }),
+  ).toMatchObject({ block: true, reason: expect.stringContaining('enter_plan_mode') })
+  await expect(callTool(h, 'enter_plan_mode', 'enter-direct', { report: 'x' })).rejects.toThrow(
+    'only valid during execution',
+  )
+
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'exit-empty', name: 'exit_plan_mode', arguments: {} }],
+    },
+  })
+  expect(
+    h.emit('tool_call', {
+      toolCallId: 'exit-empty',
+      toolName: 'exit_plan_mode',
+      input: { plan: '  ' },
+    }),
+  ).toMatchObject({ block: true, reason: expect.stringContaining('non-empty') })
+  await expect(callTool(h, 'exit_plan_mode', 'exit-empty-direct', { plan: '' })).rejects.toThrow('non-empty')
+
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'dup-1', name: 'exit_plan_mode', arguments: { plan: 'p' } }],
+    },
+  })
+  expect(
+    h.emit('tool_call', { toolCallId: 'dup-1', toolName: 'exit_plan_mode', input: { plan: 'p' } }),
+  ).toBeUndefined()
+  expect(
+    h.emit('tool_call', { toolCallId: 'dup-1', toolName: 'exit_plan_mode', input: { plan: 'p' } }),
+  ).toMatchObject({ block: true })
+  expect(states(h)).toHaveLength(0)
+})
+
+it('rejects virtual targets, unavailable roles, missing auth and stale off routes', async () => {
+  const h = install({
+    planner: 'orchestrator/auto',
+    executor: 'fusion/auto',
+    lead: 'magpie/lead',
+    sidekick: 'magpie/worker',
+  })
+  await h.setModel(h.orchestrator)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('setup')
+  h.ctx.ui.select.mockResolvedValueOnce(undefined)
+  await h.cmd('orchestrator', 'setup')
+  const options = h.ctx.ui.select.mock.calls.at(-1)?.[1] as Array<{ label: string }>
+  expect(options.map((item) => item.label)).toEqual(['magpie/lead', 'magpie/worker'])
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'exit-1', name: 'exit_plan_mode', arguments: { plan: 'p' } }],
+    },
+  })
+  expect(
+    h.emit('tool_call', { toolCallId: 'exit-1', toolName: 'exit_plan_mode', input: { plan: 'p' } }),
+  ).toMatchObject({ block: true, reason: expect.stringContaining('Executor role unavailable') })
+  h.aiScript.next = { events: [] }
+  await expect(collect(h)).rejects.toThrow('planner role unavailable')
+
+  const good = await start()
+  good.ctx.modelRegistry.getApiKey.mockResolvedValueOnce(undefined)
+  good.aiScript.next = { events: [] }
+  await expect(collect(good)).rejects.toThrow('planner authentication unavailable')
+
+  await good.cmd('orchestrator', 'off')
+  await expect(collect(good)).rejects.toThrow('select orchestrator/auto')
+})
+
+it('triggers automatic planner review at 30 responses but not at 29 or on failures', async () => {
+  const h = await start()
+  await handoff(h, 'exit_plan_mode', 'exit-1', 'run')
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'error' } })
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'aborted' } })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 0 })
+  for (let index = 1; index <= 29; index++)
+    h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 29 })
+  expect(h.sentMessages).toHaveLength(0)
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
+  expect(h.activeTools()).toContain('exit_plan_mode')
+  expect(h.activeTools()).not.toContain('enter_plan_mode')
+  expect(h.sentMessages).toHaveLength(1)
+  expect(h.sentMessages[0].message).toMatchObject({
+    customType: RECORD,
+    display: true,
+    excludeFromContext: false,
+    details: { phase: 'plan', review: true },
+  })
+  expect(h.sentMessages[0].message.content).toContain('Automatic review')
+  expect(h.sentMessages[0].options).toMatchObject({ triggerTurn: true, deliverAs: 'nextTurn' })
+  expect(promptOf(await h.emit('context', { messages: [] }))).toContain('Automatic review')
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+
+  await handoff(h, 'exit_plan_mode', 'exit-2', 'next')
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 0 })
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  const result = await h.emit('before_agent_start', { systemPrompt: ['base'], prompt: 'new request' })
+  expect(result.message).toMatchObject({
+    customType: RECORD,
+    excludeFromContext: true,
+    details: { phase: 'plan' },
+  })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+  const fresh = await h.emit('context', { messages: [] })
+  expect(promptOf(fresh)).toContain('Current role: Planner')
+  expect(promptOf(fresh)).not.toContain('Automatic review')
+  expect(h.activeTools()).toContain('exit_plan_mode')
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  expect(h.sentMessages).toHaveLength(1)
+})
+
+it('restores executor phase and progress on a branch only while Orchestrator is selected', async () => {
+  const original = await start()
+  await handoff(original, 'exit_plan_mode', 'exit-1', 'go')
+  original.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  original.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  const saved = [...original.entries]
+
+  const restored = install()
+  restored.entries.push(...saved)
+  await restored.setModel(restored.orchestrator)
+  await restored.emit('session_start')
+  expect(restored.activeTools()).toContain('write')
+  expect(restored.activeTools()).toContain('enter_plan_mode')
+  expect(promptOf(await restored.emit('context', { messages: [] }))).toContain('2/30')
+  restored.aiScript.next = { events: [] }
+  await collect(restored)
+  expect(restored.aiScript.calls.at(-1)?.model).toBe(restored.models[1])
+
+  const normal = install()
+  normal.entries.push(...saved)
+  await normal.setModel(normal.model)
+  await normal.emit('session_start')
+  expect(normal.activeTools()).not.toContain('exit_plan_mode')
+  expect(normal.activeTools()).not.toContain('enter_plan_mode')
+  expect(await normal.emit('context', { messages: [] })).toBeUndefined()
+})
+
+it('off switches to the planner model, restores tools and stays inert until orchestrator/auto is reselected', async () => {
+  const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
+  await handoff(h, 'exit_plan_mode', 'exit-1', 'go')
+  h.emit('turn_start')
+  expect(plain(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1] ?? '')).toContain('executor')
+  await h.cmd('orchestrator', 'off')
+  expect(h.setModel).toHaveBeenCalledWith(h.models[0])
+  expect(h.ctx.models.current()).toEqual(h.models[0])
+  expect(h.activeTools()).toEqual(['read', 'write', 'edit', 'bash', 'task', 'grep', 'glob', 'find'])
+  expect(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1]).toBeUndefined()
+  expect(await h.emit('context', { messages: [] })).toBeUndefined()
+  await expect(collect(h)).rejects.toThrow('select orchestrator/auto')
+
+  // Another plugin's virtual model is selected: the Orchestrator neither routes nor guides it.
+  await h.setModel(h.foreign)
+  expect(await h.emit('before_agent_start', { systemPrompt: [] })).toBeUndefined()
+  expect(await h.emit('context', { messages: [] })).toBeUndefined()
+  expect(h.emit('turn_start')).toBeUndefined()
+  expect(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1]).toBeUndefined()
+  expect(h.activeTools()).not.toContain('exit_plan_mode')
+  expect(h.activeTools()).not.toContain('enter_plan_mode')
+  expect(h.providers.has('fusion')).toBe(false)
+  await expect(collect(h)).rejects.toThrow('select orchestrator/auto')
+  expect(h.aiScript.calls).toHaveLength(0)
+
+  // Reselecting orchestrator/auto restores the planner route, the record and the handoff tool.
+  await h.setModel(h.orchestrator)
+  const result = await h.emit('before_agent_start', { systemPrompt: ['base'] })
+  expect(result.systemPrompt[0]).toBe('base')
+  expect(result.systemPrompt[1]).toContain('Orchestrator is active')
+  expect(result.message.details).toEqual({ phase: 'plan' })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+  expect(h.activeTools()).toContain('exit_plan_mode')
+  expect(h.activeTools()).not.toContain('enter_plan_mode')
+  h.aiScript.next = { events: [{ type: 'text', text: 'planner' }] }
+  expect(await collect(h, { sessionId: 'custom-routing-id' })).toEqual([{ type: 'text', text: 'planner' }])
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({ apiKey: 'key/magpie/lead', reasoning: 'low' })
+  expect(promptOf(await h.emit('context', { messages: [] }))).toContain('Current role: Planner')
+})
+
+it('cancels menus cleanly and applies role changes without resetting active progress', async () => {
+  const h = install()
+  await h.setModel(h.orchestrator)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  h.ctx.ui.select.mockResolvedValueOnce('magpie/worker').mockResolvedValueOnce(undefined)
+  await h.cmd('orchestrator', 'setup')
+  expect(roles.planner).toBeUndefined()
+  expect(roles.executor).toBeUndefined()
+  expect(states(h)).toHaveLength(0)
+
+  h.ctx.ui.select.mockResolvedValueOnce('magpie/worker').mockResolvedValueOnce('magpie/lead')
+  await h.cmd('orchestrator', 'setup')
+  expect(roles.planner).toBe('magpie/worker')
+  expect(roles.executor).toBe('magpie/lead')
+
+  let resolvePick!: (value: string | undefined) => void
+  h.ctx.ui.select.mockImplementationOnce(
+    () =>
+      new Promise<string | undefined>((resolve) => {
+        resolvePick = resolve
+      }),
+  )
+  const pending = h.cmd('orchestrator', 'setup')
+  await Promise.resolve()
+  await h.cmd('orchestrator', 'off')
+  resolvePick('magpie/lead')
+  await pending
+  expect(roles.planner).toBe('magpie/worker')
+  expect(roles.executor).toBe('magpie/lead')
+
+  const active = await start()
+  await handoff(active, 'exit_plan_mode', 'exit-1', 'go')
+  for (let index = 1; index <= 5; index++)
+    active.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  active.ctx.ui.select.mockResolvedValueOnce('magpie/lead')
+  await active.cmd('orchestrator', 'executor')
+  expect(roles.executor).toBe('magpie/lead')
+  expect(states(active).at(-1)?.data).toEqual({ phase: 'execute', count: 5 })
+  active.aiScript.next = { events: [] }
+  await collect(active)
+  expect(active.aiScript.calls.at(-1)?.model).toBe(active.models[0])
+})
+
+it('draws initial planner and executor roles from the existing pair with their effort', async () => {
+  const h = install({ lead: 'magpie/lead:max', sidekick: 'magpie/worker:minimal' })
+  await h.setModel(h.orchestrator)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({ reasoning: 'max' })
+  await handoff(h, 'exit_plan_mode', 'exit-1', 'go')
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({ reasoning: 'minimal' })
+})
+
+it('falls back planner to lead then task and executor to sidekick then smol, preferring explicit roles', async () => {
+  Object.assign(roles, { task: 'magpie/lead:auto', smol: 'magpie/worker:low' })
+  const h = install({
+    lead: 'magpie/worker:medium',
+    sidekick: 'magpie/lead:high',
+    planner: 'magpie/lead:xhigh',
+  })
+  await h.cmd('orchestrator', 'status')
+  const text = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(text).toContain('Planner magpie/lead:xhigh')
+  expect(text).toContain('Executor magpie/lead:high')
+
+  // Without explicit orchestrator roles the lead/sidekick pair is consulted, with its effort.
+  delete roles.planner
+  delete roles.sidekick
+  await h.cmd('orchestrator', 'status')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('Executor magpie/worker:low')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('Planner magpie/worker:medium')
+
+  // Without the pair only task and smol remain.
+  delete roles.lead
+  await h.cmd('orchestrator', 'status')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain('Planner magpie/lead:auto')
+
+  delete roles.task
+  delete roles.smol
+  await h.cmd('orchestrator', 'status')
+  const missing = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(missing).toContain('Planner —')
+  expect(missing).toContain('Executor —')
+  expect(missing).toContain('Orchestrator off')
+  await h.cmd('orchestrator', 'forget')
+  expect(roles).toEqual({})
+})
+
+it('cancels pending handoffs across session transitions and new response batches', async () => {
+  const h = await start()
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'stale-1', name: 'exit_plan_mode', arguments: { plan: 'p' } }],
+    },
+  })
+  expect(
+    h.emit('tool_call', { toolCallId: 'stale-1', toolName: 'exit_plan_mode', input: { plan: 'p' } }),
+  ).toBeUndefined()
+  h.emit('session_switch')
+  await expect(callTool(h, 'exit_plan_mode', 'stale-1', { plan: 'p' })).rejects.toThrow('cancelled')
+
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'stale-2', name: 'exit_plan_mode', arguments: { plan: 'p' } }],
+    },
+  })
+  expect(
+    h.emit('tool_call', { toolCallId: 'stale-2', toolName: 'exit_plan_mode', input: { plan: 'p' } }),
+  ).toBeUndefined()
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'read-2', name: 'read', arguments: { path: 'x' } }],
+    },
+  })
+  await expect(callTool(h, 'exit_plan_mode', 'stale-2', { plan: 'p' })).rejects.toThrow('cancelled')
+})
+
+it('shows bilingual status, transcript records and footer preferences', async () => {
+  const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
+  await h.cmd('orchestrator', 'status')
+  const status = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(status).toContain('Orchestrator on')
+  expect(status).toContain('magpie/lead:low')
+  expect(status).toContain('magpie/worker:high')
+  expect(status).not.toMatch(/\p{Script=Han}/u)
+  expect(h.complete.get('orchestrator')?.('se')?.[0]).toMatchObject({ label: 'setup', hint: 'tup' })
+  expect(h.complete.get('orchestrator')?.('status')?.[0].state).toBe('on')
+
+  const initial = await h.emit('before_agent_start', { systemPrompt: [] })
+  const record = h.present({ type: 'message', id: 'm-1', message: initial.message })
+  expect(record).toEqual({ compact: { label: 'Enter plan mode', rows: [] } })
+  const exit = h.present({
+    type: 'toolCall',
+    toolName: 'exit_plan_mode',
+    id: 't-1',
+    args: { plan: 'Implement the plan' },
+  })
+  expect(exit).toEqual({ compact: { label: 'Exit plan mode', rows: [] } })
+  expect(
+    h.present({
+      type: 'toolCall',
+      toolName: 'enter_plan_mode',
+      id: 't-2',
+      isError: true,
+      args: { report: 'failed' },
+      result: { content: [{ type: 'text', text: 'Planner role unavailable' }], details: {} },
+    }),
+  ).toEqual({
+    compact: {
+      label: 'Enter plan mode',
+      rows: [[{ t: 'Planner role unavailable', s: 'error' }]],
+    },
+  })
+
+  h.emit('turn_start')
+  expect(plain(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1] ?? '')).toContain('planner')
+  await h.cmd('orchestrator', 'language zh')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toMatch(/\p{Script=Han}/u)
+  expect(h.ctx.ui.refreshTranscript).toHaveBeenCalled()
+  expect(plain(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1] ?? '')).toContain('规划')
+  await h.cmd('orchestrator', 'status')
+  const zh = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(zh).toMatch(/\p{Script=Han}/u)
+  expect(zh).toContain('规划')
+  await h.cmd('orchestrator', 'language en')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).not.toMatch(/\p{Script=Han}/u)
+
+  h.ctx.ui.select.mockResolvedValueOnce('off')
+  await h.cmd('orchestrator', 'ui')
+  expect(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1]).toBeUndefined()
+  expect(h.entries.find((entry: any) => entry.customType === UI)).toMatchObject({
+    type: 'custom',
+    data: { statusBar: false },
+  })
+  const saved = [...h.entries]
+  const restored = install()
+  restored.entries.push(...saved)
+  await restored.setModel(restored.orchestrator)
+  await restored.emit('session_start')
+  restored.emit('turn_start')
+  expect(restored.ctx.ui.setStatus.mock.calls.at(-1)?.[1]).toBeUndefined()
+})
+
+it('renders compact localized records and handoffs without internal protocol text', async () => {
+  const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
+  const initial = await h.emit('before_agent_start', { systemPrompt: [] })
+  const renderer = h.messageRenderers.get(RECORD)
+  expect(renderer).toBeDefined()
+  const recordMessage = { ...initial.message, role: 'custom' }
+  const compactRecord = renderer!(recordMessage, { expanded: false }, {})
+  expect(compactRecord.render(80)).toEqual(['Enter plan mode'])
+  expect(compactRecord.isTranscriptBlockCompact?.()).toBe(true)
+  const expandedRecord = renderer!(recordMessage, { expanded: true }, {})
+  expect(expandedRecord.render(80)).toEqual(['Enter plan mode', 'Planner engaged for read-only planning.'])
+  expect(expandedRecord.render(80).join(' ')).not.toMatch(
+    /omp-fusion-lite|exit_plan_mode|enter_plan_mode|Plan accepted|Control returned/,
+  )
+  const repeated = await h.emit('before_agent_start', { systemPrompt: [], prompt: 'same user again' })
+  expect(repeated.message.content).toBe(initial.message.content)
+  expect(renderer!({ ...repeated.message, role: 'custom' }, { expanded: true }, {}).render(80)).toEqual(
+    expandedRecord.render(80),
+  )
+
+  const exitTool = h.tools.get('exit_plan_mode')
+  const enterTool = h.tools.get('enter_plan_mode')
+  const theme = {}
+  const compactExit = exitTool.renderCall(
+    { plan: 'Line one\nLine two' },
+    { expanded: false, isPartial: false },
+    theme,
+  )
+  expect(compactExit.render(80)).toEqual(['Exit plan mode'])
+  expect(compactExit.isTranscriptBlockCompact?.()).toBe(true)
+  expect(
+    exitTool
+      .renderCall({ plan: 'Line one\nLine two' }, { expanded: true, isPartial: false }, theme)
+      .render(80),
+  ).toEqual(['Exit plan mode', 'Line one', 'Line two'])
+  expect(
+    exitTool.renderResult(
+      {
+        content: [
+          {
+            type: 'text',
+            text: 'Plan accepted. Execution mode is active for the next request. Implement the plan; call enter_plan_mode with a concise report when done, blocked, or ready for review.',
+          },
+        ],
+        details: { phase: 'execute', plan: 'Line one\nLine two' },
+      },
+      { expanded: true, isPartial: false },
+      theme,
+    ),
+  ).toBeUndefined()
+  expect(
+    exitTool
+      .renderResult(
+        {
+          content: [{ type: 'text', text: 'Executor role unavailable. Run /orchestrator setup.' }],
+          isError: true,
+        },
+        { expanded: false, isPartial: false },
+        theme,
+      )
+      .render(80),
+  ).toEqual(['Executor role unavailable. Run /orchestrator setup.'])
+
+  expect(
+    enterTool
+      .renderCall({ report: 'Need a decision' }, { expanded: false, isPartial: false }, theme)
+      .render(80),
+  ).toEqual(['Enter plan mode'])
+  expect(
+    enterTool
+      .renderCall({ report: 'Need a decision' }, { expanded: true, isPartial: false }, theme)
+      .render(80),
+  ).toEqual(['Enter plan mode', 'Need a decision'])
+  expect(
+    enterTool.renderResult(
+      {
+        content: [{ type: 'text', text: 'Control returned to the Planner for the next request.' }],
+        details: { phase: 'plan', report: 'Need a decision' },
+      },
+      { expanded: true, isPartial: false },
+      theme,
+    ),
+  ).toBeUndefined()
+
+  expect(
+    h.present({
+      type: 'toolCall',
+      toolName: 'exit_plan_mode',
+      id: 'present-error',
+      isError: true,
+      args: { plan: 'x' },
+      result: { content: [{ type: 'text', text: 'Mixed handoff batch blocked.' }], details: {} },
+    }),
+  ).toEqual({
+    compact: {
+      label: 'Exit plan mode',
+      rows: [[{ t: 'Mixed handoff batch blocked.', s: 'error' }]],
+    },
+  })
+
+  await h.cmd('orchestrator', 'language zh')
+  expect(renderer!({ ...recordMessage, role: 'custom' }, { expanded: false }, {}).render(80)).toEqual([
+    '进入计划模式 · Planner',
+  ])
+  expect(exitTool.renderCall({ plan: 'x' }, { expanded: false, isPartial: false }, theme).render(80)).toEqual(
+    ['退出计划模式 · Executor'],
+  )
+  expect(
+    enterTool.renderCall({ report: 'x' }, { expanded: false, isPartial: false }, theme).render(80),
+  ).toEqual(['进入计划模式 · Planner'])
+  expect(h.present({ type: 'message', id: 'zh-record', message: recordMessage })).toEqual({
+    compact: { label: '进入计划模式 · Planner', rows: [] },
+  })
+  expect(
+    h.present({ type: 'toolCall', toolName: 'exit_plan_mode', id: 'zh-exit', args: { plan: 'x' } }),
+  ).toEqual({ compact: { label: '退出计划模式 · Executor', rows: [] } })
+  await h.cmd('orchestrator', 'language en')
+})
+
+it('avoids redundant role resolution and tool rewrites on unchanged polls', async () => {
+  const h = await start()
+  const resolve = vi.spyOn(h.ctx.models, 'resolve')
+  const setActive = h.pi.setActiveTools as unknown as ReturnType<typeof vi.fn>
+  setActive.mockClear()
+  h.emit('turn_start')
+  await h.emit('context', { messages: [] })
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  expect(resolve).not.toHaveBeenCalled()
+  expect(setActive).not.toHaveBeenCalled()
+})
+
+it('only reconciles owned handoff tools and preserves host tool changes and off state', async () => {
+  const h = await start()
+  await h.pi.setActiveTools(['read', 'grep'])
+  h.emit('turn_start')
+  expect(h.activeTools()).toEqual(['read', 'grep', 'exit_plan_mode'])
+  await handoff(h, 'exit_plan_mode', 'exit-1', 'go')
+  expect(h.activeTools()).toEqual(['read', 'grep', 'enter_plan_mode'])
+  h.emit('turn_start')
+  expect(h.activeTools()).toEqual(['read', 'grep', 'enter_plan_mode'])
+  await h.cmd('orchestrator', 'off')
+  expect(h.activeTools()).toEqual(['read', 'grep'])
+})
+
+it('refreshes selected orchestrator metadata but does not override a manual model choice', async () => {
+  const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
+  const oldOrchestrator = { provider: 'orchestrator', id: 'auto', contextWindow: 1000, maxTokens: 100 }
+  const nextOrchestrator = { provider: 'orchestrator', id: 'auto', contextWindow: 2000, maxTokens: 200 }
+  h.ctx.models.current = () => oldOrchestrator
+  h.ctx.models.list = () => [...h.models, nextOrchestrator, h.foreign]
+  h.setModel.mockClear()
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  expect(h.setModel).toHaveBeenCalledWith(nextOrchestrator)
+
+  h.setModel.mockClear()
+  h.ctx.models.current = () => h.model
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  expect(h.setModel).not.toHaveBeenCalled()
+})
+
+it('keeps the parent route when a Scout registers the shared provider and then shuts down', async () => {
+  const h = await start()
+  const child = install()
+  Object.assign(child.ctx.agent, { kind: 'sub', name: 'scout', id: 'Scout' })
+  child.emit('session_start')
+  child.emit('session_shutdown')
+  await collect(child, { sessionId: h.sessionId })
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  await handoff(h, 'exit_plan_mode', 'exit', 'edit')
+  await collect(child, { sessionId: h.sessionId })
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
+  await h.cmd('orchestrator', 'off')
+  await expect(collect(child, { sessionId: h.sessionId })).rejects.toThrow('select orchestrator/auto')
+})
+
+it('uses the owning active route across provider session ids and rejects retired session ids', async () => {
+  const h = await start()
+  h.aiScript.next = { events: [{ type: 'text', text: 'planner' }] }
+  expect(await collect(h, { sessionId: 'custom-routing-id' })).toEqual([{ type: 'text', text: 'planner' }])
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+
+  h.ctx.sessionManager.getSessionId = () => 'session-next'
+  h.emit('session_switch')
+  h.aiScript.next = { events: [] }
+  await expect(collect(h, { sessionId: h.sessionId })).rejects.toThrow('select orchestrator/auto')
+  h.aiScript.next = { events: [] }
+  await collect(h, { sessionId: 'custom-routing-id' })
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+})
+
+it('keeps response-30 tool preflight and explicit handback working', async () => {
+  const h = await start()
+  await handoff(h, 'exit_plan_mode', 'exit-1', 'go')
+  const completed = () => h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  for (let index = 1; index <= 29; index++) completed()
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 29 })
+
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'write-30', name: 'write', arguments: {} }],
+    },
+  })
+  expect(h.emit('tool_call', { toolCallId: 'write-30', toolName: 'write', input: {} })).toBeUndefined()
+  h.emit('message_end', {
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [{ type: 'toolCall', id: 'write-30', name: 'write', arguments: {} }],
+    },
+  })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
+  expect(h.sentMessages).toHaveLength(1)
+  expect(h.sentMessages[0].options).toMatchObject({ triggerTurn: false })
+
+  await handoff(h, 'exit_plan_mode', 'exit-2', 'again')
+  for (let index = 1; index <= 29; index++) completed()
+  h.emit('assistant_message', {
+    message: {
+      role: 'assistant',
+      content: [
+        {
+          type: 'toolCall',
+          id: 'enter-30',
+          name: 'enter_plan_mode',
+          arguments: { report: 'finished' },
+        },
+      ],
+    },
+  })
+  expect(
+    h.emit('tool_call', {
+      toolCallId: 'enter-30',
+      toolName: 'enter_plan_mode',
+      input: { report: 'finished' },
+    }),
+  ).toBeUndefined()
+  h.emit('message_end', {
+    message: {
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [
+        {
+          type: 'toolCall',
+          id: 'enter-30',
+          name: 'enter_plan_mode',
+          arguments: { report: 'finished' },
+        },
+      ],
+    },
+  })
+  expect(h.sentMessages).toHaveLength(1)
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 29 })
+  const returned = await callTool(h, 'enter_plan_mode', 'enter-30', { report: 'finished' })
+  expect(returned.details).toEqual({ phase: 'plan', report: 'finished' })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+  expect(h.sentMessages).toHaveLength(1)
+})

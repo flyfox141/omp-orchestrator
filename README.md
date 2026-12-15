@@ -1,0 +1,55 @@
+# OMP Orchestrator
+
+[简体中文](README.zh-CN.md)
+
+The **Planner** reads your project and decides what to change. The **Executor** edits files and runs checks. Both models see the same OMP conversation, including the plan, tool results and review feedback.
+
+## Get started
+
+Use OMP 19.6.1 and authenticate both models in OMP. Each provider may bill requests and receive project content.
+
+Disable or uninstall an older plugin that registers `orchestrator/auto` before installing, including `omp-fusion-lite`.
+
+```sh
+omp plugin install github:flyfox141/omp-orchestrator
+omp plugin list
+omp
+```
+
+Run these commands one at a time in OMP. Choose two regular models in the setup menu.
+
+```text
+/orchestrator setup
+/model orchestrator/auto
+/orchestrator status
+```
+
+Try this in an empty working directory.
+
+> Plan a small Python CLI that sums integers from stdin. Hand the plan to the Executor to implement it and test empty input and negative numbers. Return to the Planner to review the test results.
+
+## How it works
+
+The Planner passes the plan as text in `exit_plan_mode(plan)`. Expand the handoff in the transcript to read it. If you want a `PLAN.md` in the workspace, ask for it explicitly. The Executor writes the file from the agreed plan. The handoff itself creates no project files.
+
+Each new request starts with the Planner. It can answer directly or call `exit_plan_mode` with a plan. The Executor calls `enter_plan_mode` to return a report or ask for a decision. After 30 completed Executor responses, control returns to the Planner for review. This counts model responses, not tool calls.
+
+The Planner can use OMP's `scout`, `reviewer` and `security-reviewer` for read-only work. The plugin restricts these helpers to inspection and reporting, including blocking shell commands. The Executor cannot dispatch OMP subagents. These rules apply to OMP tools. The Executor can still run commands with your normal OMP permissions.
+
+Role lookup follows `planner → lead → task` and `executor → sidekick → smol`. Use `/orchestrator planner` or `/orchestrator executor` to change one role.
+
+Use `/orchestrator ui` for display options, `/orchestrator usage` for session costs and `/orchestrator language zh` for Chinese. Run `/orchestrator off` to return to the Planner model.
+
+Works independently or alongside [omp-fusion](https://github.com/flyfox141/omp-fusion).
+
+## Development
+
+Node.js 24 · pnpm 11
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+```
+
+[Apache-2.0](LICENSE) · [Attribution](NOTICE)
