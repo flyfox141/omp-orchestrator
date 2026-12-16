@@ -87,9 +87,17 @@ export function registerRouteProvider(pi: ExtensionAPI, owner: () => RouteRecord
         const out = createAssistantMessageEventStream()
         void (async () => {
           const route = owner()
-          // A retired session id must never borrow the live route of a later session.
-          if (!route || (typeof options?.sessionId === 'string' && route.retired.has(options.sessionId)))
-            throw Error('Orchestrator: select orchestrator/auto with /model')
+          if (!route) throw Error('Orchestrator: no active route for this session')
+          const id = options?.sessionId
+          if (typeof id === 'string') {
+            if (route.retired.has(id)) throw Error('Orchestrator: request belongs to a retired session')
+            // OMP also accepts custom routing IDs. Reject only known foreign owners.
+            if (orchestratorRoots.size > 1 && !route.keys.includes(id)) {
+              for (const other of orchestratorRoots.values()) {
+                if (other.keys.includes(id)) throw Error('Orchestrator: request belongs to a different session')
+              }
+            }
+          }
           if (!route.active || route.ctx.agent.kind !== 'main') throw Error('Orchestrator: inactive')
           if (!isOrchestrator(route.ctx.models.current()))
             throw Error('Orchestrator: select orchestrator/auto with /model')

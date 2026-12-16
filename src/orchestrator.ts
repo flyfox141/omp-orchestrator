@@ -891,10 +891,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     },
   })
 
-  // A child loads this factory before session_start and shares its parent's model registry.
-  // Never overwrite a live pair with bootstrap limits. With multiple roots wait for the owner.
-  if (registeredPairs.size <= 1) {
-    const parent = registeredPairs.values().next().value
-    publishModel(parent?.planner, parent?.executor)
-  }
+  // Until session_start identifies the owner, a new instance has no route.
+  // Leave the shared provider serving the parent while children initialize.
+  if (!registeredPairs.size) publishModel()
 }

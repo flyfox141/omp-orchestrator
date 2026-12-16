@@ -388,7 +388,7 @@ it('rejects virtual targets, unavailable roles, missing auth and stale off route
   await expect(collect(good)).rejects.toThrow('planner authentication unavailable')
 
   await good.cmd('orchestrator', 'off')
-  await expect(collect(good)).rejects.toThrow('select orchestrator/auto')
+  await expect(collect(good)).rejects.toThrow('no active route')
 })
 
 it.each(['message_end', 'turn_end'])(
@@ -503,7 +503,7 @@ it('off switches to the planner model, restores tools and stays inert until orch
   expect(h.activeTools()).toEqual(['read', 'write', 'edit', 'bash', 'task', 'grep', 'glob', 'find'])
   expect(h.ctx.ui.setStatus.mock.calls.at(-1)?.[1]).toBeUndefined()
   expect(await h.emit('context', { messages: [] })).toBeUndefined()
-  await expect(collect(h)).rejects.toThrow('select orchestrator/auto')
+  await expect(collect(h)).rejects.toThrow('no active route')
 
   // Another plugin's virtual model is selected: the Orchestrator neither routes nor guides it.
   await h.setModel(h.foreign)
@@ -514,7 +514,7 @@ it('off switches to the planner model, restores tools and stays inert until orch
   expect(h.activeTools()).not.toContain('exit_plan_mode')
   expect(h.activeTools()).not.toContain('enter_plan_mode')
   expect(h.providers.has('fusion')).toBe(false)
-  await expect(collect(h)).rejects.toThrow('select orchestrator/auto')
+  await expect(collect(h)).rejects.toThrow('no active route')
   expect(h.aiScript.calls).toHaveLength(0)
 
   // Reselecting orchestrator/auto restores the planner route, the record and the handoff tool.
@@ -949,6 +949,37 @@ it('uses the matching parent window when two roots are active', async () => {
   }
 })
 
+it('serves the next main request while two Reviewers are still starting', async () => {
+  const h = await start()
+  const reviewers = ['Inspect', 'Select'].map((id) => {
+    const child = host()
+    Object.assign(child.ctx.agent, { kind: 'sub', name: 'reviewer', id })
+    child.pi.registerProvider = h.pi.registerProvider
+    child.pi.unregisterProvider = h.pi.unregisterProvider
+    orchestrator(child.pi)
+    return child
+  })
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  reviewers[1].emit('session_start')
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  reviewers[0].emit('session_start')
+  await handoff(h, 'exit_plan_mode', 'exit', 'go')
+  for (const reviewer of reviewers) reviewer.emit('session_shutdown')
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
+})
+
+it('rejects a provider request belonging to a different active root', async () => {
+  const a = await start()
+  const b = install()
+  b.ctx.localProtocolOptions.getSessionId = () => 'other-root'
+  await b.enter()
+  await expect(collect(a, { sessionId: b.sessionId })).rejects.toThrow('different session')
+  expect(a.aiScript.calls).toHaveLength(0)
+})
+
 it('keeps the parent route when a Scout registers the shared provider and then shuts down', async () => {
   const h = await start()
   const child = install()
@@ -961,7 +992,7 @@ it('keeps the parent route when a Scout registers the shared provider and then s
   await collect(child, { sessionId: h.sessionId })
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
   await h.cmd('orchestrator', 'off')
-  await expect(collect(child, { sessionId: h.sessionId })).rejects.toThrow('select orchestrator/auto')
+  await expect(collect(child, { sessionId: h.sessionId })).rejects.toThrow('no active route')
 })
 
 it('uses the owning active route across provider session ids and rejects retired session ids', async () => {
@@ -973,7 +1004,7 @@ it('uses the owning active route across provider session ids and rejects retired
   h.ctx.sessionManager.getSessionId = () => 'session-next'
   h.emit('session_switch')
   h.aiScript.next = { events: [] }
-  await expect(collect(h, { sessionId: h.sessionId })).rejects.toThrow('select orchestrator/auto')
+  await expect(collect(h, { sessionId: h.sessionId })).rejects.toThrow('retired session')
   h.aiScript.next = { events: [] }
   await collect(h, { sessionId: 'custom-routing-id' })
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
