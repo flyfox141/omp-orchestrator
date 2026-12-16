@@ -19,6 +19,8 @@ export const PHASE_MARKER = '[Orchestrator]'
 
 /** Keep the model's tool list aligned with the active phase and its handoff direction. */
 export function allowedTool(phase: Phase, name: string) {
+  // Only the two main roles share the checklist. Helpers use INSPECTION directly.
+  if (name === 'todo') return true
   if (name === 'task' || name === 'wait') return phase === 'plan'
   return phase === 'plan' ? Object.hasOwn(INSPECTION, name) || name === EXIT : name !== EXIT
 }

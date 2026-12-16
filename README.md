@@ -4,6 +4,8 @@
 
 The **Planner** reads your project and decides what to change. The **Executor** edits files and runs checks. Both models see the same OMP conversation, including the plan, tool results and review feedback.
 
+For multi-step tasks, the Planner and Executor share one native OMP `todo` list. The Executor updates verified steps as work proceeds. The Planner reviews progress after handoff. Read-only helpers cannot change the list.
+
 ## Get started
 
 Use OMP 19.6.1 and authenticate both models in OMP. Each provider may bill requests and receive project content.

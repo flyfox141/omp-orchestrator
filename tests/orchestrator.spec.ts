@@ -118,6 +118,7 @@ it('routes planner, executor and handback to real targets with independent effor
   const controller = new AbortController()
   const contextTools = [
     { name: 'read' },
+    { name: 'todo' },
     { name: 'write' },
     { name: 'edit' },
     { name: 'lsp' },
@@ -135,7 +136,8 @@ it('routes planner, executor and handback to real targets with independent effor
     ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     ),
-  ).toEqual(['read', 'ast_grep', 'task', 'wait', 'exit_plan_mode'])
+  ).toEqual(['read', 'todo', 'ast_grep', 'task', 'wait', 'exit_plan_mode'])
+  expect(h.emit('tool_call', { toolName: 'todo', input: { op: 'init' } })).toBeUndefined()
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
   expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
     apiKey: 'key/magpie/lead',
@@ -169,7 +171,8 @@ it('routes planner, executor and handback to real targets with independent effor
     ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     ),
-  ).toEqual(['read', 'write', 'edit', 'lsp', 'ast_grep', 'eval', 'enter_plan_mode'])
+  ).toEqual(['read', 'todo', 'write', 'edit', 'lsp', 'ast_grep', 'eval', 'enter_plan_mode'])
+  expect(h.emit('tool_call', { toolName: 'todo', input: { op: 'done' } })).toBeUndefined()
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
   expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
     apiKey: 'key/magpie/worker',
@@ -249,7 +252,7 @@ it('limits Planner helpers to inspection and yield, and leaves unrelated child s
   const call = reviewer()
   expect(call('read')).toBeUndefined()
   expect(call('yield')).toBeUndefined()
-  for (const name of ['task', 'bash', 'lsp', 'write', 'edit'])
+  for (const name of ['task', 'bash', 'lsp', 'write', 'edit', 'todo'])
     expect(call(name)).toMatchObject({ block: true })
   // A helper spawned before the route went away keeps its restrictions for the life of the child.
   await h.cmd('orchestrator', 'off')
