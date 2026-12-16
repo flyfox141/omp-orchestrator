@@ -884,6 +884,71 @@ it('refreshes selected orchestrator metadata but does not override a manual mode
   expect(h.setModel).not.toHaveBeenCalled()
 })
 
+it.each([
+  [272000, 400000, 272000],
+  [1000000, 400000, 400000],
+  [1000000, 1048576, 1000000],
+])(
+  'preserves %i / %i model limits through Scout shutdown and the next request',
+  async (left, right, expected) => {
+    const h = await start()
+    Object.assign(h.models[0], { contextWindow: left, maxTokens: 128000 })
+    Object.assign(h.models[1], { contextWindow: right, maxTokens: 384000 })
+    const selected = () => ({ ...h.orchestrator, ...h.providers.get('orchestrator').models[0] })
+    h.ctx.models.list = () => [...h.models, selected()]
+    await h.emit('before_agent_start', { systemPrompt: [] })
+    expect(h.ctx.models.current()).toMatchObject({ contextWindow: expected, maxTokens: 128000 })
+    const scout = host()
+    Object.assign(scout.ctx.agent, { kind: 'sub', name: 'scout', id: 'Scout' })
+    scout.pi.registerProvider = h.pi.registerProvider
+    scout.pi.unregisterProvider = h.pi.unregisterProvider
+    orchestrator(scout.pi)
+    expect(selected()).toMatchObject({ contextWindow: expected, maxTokens: 128000 })
+    scout.emit('session_start')
+    scout.emit('session_shutdown')
+    await h.emit('before_agent_start', { systemPrompt: [] })
+    expect(h.ctx.models.current()).toMatchObject({ contextWindow: expected, maxTokens: 128000 })
+    roles.executor = 'magpie/lead'
+    await h.emit('before_agent_start', { systemPrompt: [] })
+    expect(h.ctx.models.current()).toMatchObject({ contextWindow: left, maxTokens: 128000 })
+    h.emit('session_shutdown')
+  },
+)
+
+it('keeps Orchestrator available at the configured size when switching from Fusion after a Sidekick', async () => {
+  const h = install()
+  Object.assign(h.models[0], { contextWindow: 1000000 })
+  Object.assign(h.models[1], { contextWindow: 400000 })
+  await h.setModel(h.foreign)
+  await h.emit('session_start')
+  const child = host()
+  Object.assign(child.ctx.agent, { kind: 'sub', name: 'fusion-sidekick', id: 'Sidekick' })
+  child.pi.registerProvider = h.pi.registerProvider
+  child.pi.unregisterProvider = h.pi.unregisterProvider
+  orchestrator(child.pi)
+  child.emit('session_start')
+  child.emit('session_shutdown')
+  const selected = { ...h.orchestrator, ...h.providers.get('orchestrator').models[0] }
+  await h.setModel(selected)
+  expect(h.ctx.models.current()).toMatchObject({ contextWindow: 400000 })
+})
+
+it('uses the matching parent window when two roots are active', async () => {
+  const a = await start()
+  Object.assign(a.models[0], { contextWindow: 272000 })
+  const b = install()
+  b.ctx.localProtocolOptions.getSessionId = () => 'other-root'
+  Object.assign(b.models[0], { contextWindow: 1000000 })
+  await b.enter()
+  for (const h of [a, b]) {
+    const child = install()
+    child.ctx.localProtocolOptions.getSessionId = h.ctx.localProtocolOptions.getSessionId
+    Object.assign(child.ctx.agent, { kind: 'sub', name: 'scout', id: 'Scout' })
+    child.emit('session_start')
+    expect(child.providers.get('orchestrator').models[0].contextWindow).toBe(h === a ? 272000 : 1000000)
+  }
+})
+
 it('keeps the parent route when a Scout registers the shared provider and then shuts down', async () => {
   const h = await start()
   const child = install()

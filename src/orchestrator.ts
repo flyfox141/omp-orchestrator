@@ -59,6 +59,10 @@ interface Preferences {
   statusBar: boolean
 }
 
+// The model picker needs the pair even while another mode owns the conversation.
+// Keep metadata separate from active routes, which also grant helper permissions.
+const registeredPairs = new Map<string, Pick<RouteRecord, 'planner' | 'executor'>>()
+
 export function registerOrchestrator(pi: ExtensionAPI): void {
   load()
   let specs: OrchestratorPair = {}
@@ -102,6 +106,12 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
 
   let root: string | undefined
   let childRoot: string | undefined
+  const pair: Pick<RouteRecord, 'planner' | 'executor'> = {}
+  let pairRoot: string | undefined
+  function forgetPair() {
+    if (pairRoot && registeredPairs.get(pairRoot) === pair) registeredPairs.delete(pairRoot)
+    pairRoot = undefined
+  }
   let readOnlyChild = false
   function detachRoute() {
     if (root && orchestratorRoots.get(root) === published) orchestratorRoots.delete(root)
@@ -248,6 +258,12 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       specs = nextSpecs
       planner = resolveRole(ctx, specs.planner)
       executor = resolveRole(ctx, specs.executor)
+      const key = sessionRoot(ctx)
+      if (pairRoot !== key) forgetPair()
+      pairRoot = key
+      pair.planner = planner
+      pair.executor = executor
+      registeredPairs.set(key, pair)
       rolesResolved = true
       roleRevision = revision
     }
@@ -611,6 +627,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   function restore(event: { type: string }, ctx: ExtensionContext) {
     if (ctx.agent.kind !== 'main') {
       childRoot = sessionRoot(ctx)
+      const parent = registeredPairs.get(childRoot)
+      if (parent) publishModel(parent.planner, parent.executor)
       readOnlyChild ||= isHelper(ctx.agent, orchestratorRoots, childRoot)
       return
     }
@@ -691,6 +709,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     if (watch !== undefined) ctx.clearTimer(watch)
     watch = undefined
     latestCtx = undefined
+    forgetPair()
     clearFooter()
     if (ownedTool !== undefined) void applyOwnedTools(ctx)
     for (const key of ownedKeys) retired.add(key)
@@ -872,5 +891,10 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     },
   })
 
-  publishModel(planner, executor)
+  // A child loads this factory before session_start and shares its parent's model registry.
+  // Never overwrite a live pair with bootstrap limits. With multiple roots wait for the owner.
+  if (registeredPairs.size <= 1) {
+    const parent = registeredPairs.values().next().value
+    publishModel(parent?.planner, parent?.executor)
+  }
 }
