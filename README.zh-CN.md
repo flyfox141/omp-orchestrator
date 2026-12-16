@@ -6,6 +6,8 @@
 
 多步任务中，Planner 和 Executor 共用一份 OMP 原生 `todo` 清单。Executor 随执行进度更新已验证的步骤，Planner 在交接后核对验收结果。只读助手不能修改清单。
 
+在 Goal 模式下，Planner 逐项验收目标后调用 `goal({"op":"complete"})`，需要用户决策时可使用 `ask`。Executor 可用 `wait` 等待后台检查，再交回验证结果。
+
 ## 快速开始
 
 建议使用 OMP 19.6.1，先在 OMP 中完成两个模型的认证。模型供应商可能收到项目内容，调用费用按各自的计费规则计算。

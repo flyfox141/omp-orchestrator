@@ -6,6 +6,8 @@ The **Planner** reads your project and decides what to change. The **Executor** 
 
 For multi-step tasks, the Planner and Executor share one native OMP `todo` list. The Executor updates verified steps as work proceeds. The Planner reviews progress after handoff. Read-only helpers cannot change the list.
 
+In Goal mode, the Planner verifies the full objective and calls `goal` with `op: "complete"`. The Planner can use `ask` for decisions. The Executor can use `wait` for background checks and returns evidence for review.
+
 ## Get started
 
 Use OMP 19.6.1 and authenticate both models in OMP. Each provider may bill requests and receive project content.

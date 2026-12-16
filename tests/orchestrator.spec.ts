@@ -119,6 +119,8 @@ it('routes planner, executor and handback to real targets with independent effor
   const contextTools = [
     { name: 'read' },
     { name: 'todo' },
+    { name: 'goal' },
+    { name: 'ask' },
     { name: 'write' },
     { name: 'edit' },
     { name: 'lsp' },
@@ -136,7 +138,8 @@ it('routes planner, executor and handback to real targets with independent effor
     ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     ),
-  ).toEqual(['read', 'todo', 'ast_grep', 'task', 'wait', 'exit_plan_mode'])
+  ).toEqual(['read', 'todo', 'goal', 'ask', 'ast_grep', 'task', 'wait', 'exit_plan_mode'])
+  expect(h.emit('tool_call', { toolName: 'ask', input: {} })).toBeUndefined()
   expect(h.emit('tool_call', { toolName: 'todo', input: { op: 'init' } })).toBeUndefined()
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
   expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
@@ -171,7 +174,7 @@ it('routes planner, executor and handback to real targets with independent effor
     ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     ),
-  ).toEqual(['read', 'todo', 'write', 'edit', 'lsp', 'ast_grep', 'eval', 'enter_plan_mode'])
+  ).toEqual(['read', 'todo', 'goal', 'ask', 'write', 'edit', 'lsp', 'ast_grep', 'wait', 'eval', 'enter_plan_mode'])
   expect(h.emit('tool_call', { toolName: 'todo', input: { op: 'done' } })).toBeUndefined()
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
   expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
@@ -226,7 +229,7 @@ it('checks whole Planner batches and blocks Executor dispatch including eval and
   expect(spawn('scout', 'eval')).toMatchObject({ block: true })
   await handoff(h, 'exit_plan_mode', 'exit', 'edit')
   expect(call('task', { agent: 'scout' })).toMatchObject({ block: true })
-  expect(call('wait')).toMatchObject({ block: true })
+  expect(call('wait')).toBeUndefined()
   expect(call('write', { path: 'agent://Scout' })).toMatchObject({ block: true })
   expect(call('write', { path: 'file.ts' })).toBeUndefined()
   for (const agent of helpers) expect(spawn(agent)).toMatchObject({ block: true })
@@ -241,6 +244,19 @@ it('checks whole Planner batches and blocks Executor dispatch including eval and
   expect(h.activeTools()).not.toContain('exit_plan_mode')
 })
 
+it('reserves goal completion for Planner review without blocking queries or other models', async () => {
+  const h = await start()
+  const goal = (op: string) => h.emit('tool_call', { toolName: 'goal', input: { op } })
+  expect(goal('get')).toBeUndefined()
+  await handoff(h, 'exit_plan_mode', 'exit', 'implement')
+  expect(goal('get')).toBeUndefined()
+  expect(goal('complete')).toMatchObject({ block: true })
+  await handoff(h, 'enter_plan_mode', 'enter', 'verified')
+  expect(goal('complete')).toBeUndefined()
+  await h.setModel(h.foreign)
+  expect(goal('complete')).toBeUndefined()
+})
+
 it('limits Planner helpers to inspection and yield, and leaves unrelated child sessions alone', async () => {
   const h = await start()
   const reviewer = () => {
@@ -252,7 +268,7 @@ it('limits Planner helpers to inspection and yield, and leaves unrelated child s
   const call = reviewer()
   expect(call('read')).toBeUndefined()
   expect(call('yield')).toBeUndefined()
-  for (const name of ['task', 'bash', 'lsp', 'write', 'edit', 'todo'])
+  for (const name of ['task', 'bash', 'lsp', 'write', 'edit', 'todo', 'goal', 'ask', 'wait'])
     expect(call(name)).toMatchObject({ block: true })
   // A helper spawned before the route went away keeps its restrictions for the life of the child.
   await h.cmd('orchestrator', 'off')

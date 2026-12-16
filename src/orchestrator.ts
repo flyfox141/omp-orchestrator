@@ -539,7 +539,15 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       return
     }
     if (name === 'task' && (phase !== 'plan' || !helperTask(event.input))) return deniedDispatch()
-    if (phase === 'execute' && (name === 'wait' || wakesAgent(name, event.input))) return deniedDispatch()
+    if (phase === 'execute' && wakesAgent(name, event.input)) return deniedDispatch()
+    if (phase === 'execute' && name === 'goal' && event.input.op === 'complete')
+      return {
+        block: true,
+        reason: bi(
+          '请用 enter_plan_mode 交回验证结果，由 Planner 验收并完成目标。',
+          'Return evidence via enter_plan_mode for the Planner to review and complete the goal.',
+        ),
+      }
     if (!allowedTool(phase, name))
       return {
         block: true,
