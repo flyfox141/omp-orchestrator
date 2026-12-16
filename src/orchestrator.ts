@@ -315,22 +315,6 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     if (changed) appendState()
   }
 
-  function recordPayload(details: { phase: Phase; review?: boolean }, context = false) {
-    const content = details.review
-      ? bi(
-          '自动审查：执行器已完成 30 次响应，控制权返回规划者。',
-          'Automatic review: executor completed 30 responses; control returned to planner.',
-        )
-      : bi('规划者接管，当前为只读规划。', 'Planner engaged for read-only planning.')
-    return {
-      customType: RECORD,
-      content,
-      display: true,
-      excludeFromContext: !context,
-      details,
-    }
-  }
-
   function pendingEnter(ctx: ExtensionContext) {
     const key = sessionRoot(ctx)
     for (const pending of allowances.values())
@@ -348,7 +332,16 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       publishRoute(ctx)
       void applyOwnedTools(ctx)
       pi.sendMessage(
-        recordPayload({ phase: 'plan', review: true }, true),
+        {
+          customType: RECORD,
+          content: bi(
+            '自动审查：执行器已完成 30 次响应，控制权返回规划者。',
+            'Automatic review: executor completed 30 responses; control returned to planner.',
+          ),
+          display: true,
+          excludeFromContext: false,
+          details: { phase: 'plan', review: true },
+        },
         hasToolCalls ? { triggerTurn: false } : { triggerTurn: true, deliverAs: 'nextTurn' },
       )
     } else {
@@ -567,13 +560,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     resetForNewRequest()
     publishRoute(ctx)
     refreshFooter(ctx)
-    const guidance = orchestratorGuidance()
     const base = Array.isArray(event.systemPrompt) ? event.systemPrompt : []
-    const result = {
-      systemPrompt: [...base, guidance],
-      message: recordPayload({ phase: 'plan' }),
-    }
-    return applyOwnedTools(ctx).then(() => result)
+    return applyOwnedTools(ctx).then(() => ({ systemPrompt: [...base, orchestratorGuidance()] }))
   })
 
   pi.on('context', (event, ctx) => {

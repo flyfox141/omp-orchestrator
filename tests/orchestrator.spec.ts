@@ -468,11 +468,7 @@ it('triggers automatic planner review at 30 responses but not at 29 or on failur
   expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 0 })
   h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
   const result = await h.emit('before_agent_start', { systemPrompt: ['base'], prompt: 'new request' })
-  expect(result.message).toMatchObject({
-    customType: RECORD,
-    excludeFromContext: true,
-    details: { phase: 'plan' },
-  })
+  expect(result.message).toBeUndefined()
   expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
   const fresh = await h.emit('context', { messages: [] })
   expect(promptOf(fresh)).toContain('Current role: Planner')
@@ -536,12 +532,12 @@ it('off switches to the planner model, restores tools and stays inert until orch
   await expect(collect(h)).rejects.toThrow('no active route')
   expect(h.aiScript.calls).toHaveLength(0)
 
-  // Reselecting orchestrator/auto restores the planner route, the record and the handoff tool.
+  // Reselecting orchestrator/auto restores routing without announcing a handoff.
   await h.setModel(h.orchestrator)
   const result = await h.emit('before_agent_start', { systemPrompt: ['base'] })
   expect(result.systemPrompt[0]).toBe('base')
   expect(result.systemPrompt[1]).toContain('Orchestrator is active')
-  expect(result.message.details).toEqual({ phase: 'plan' })
+  expect(result.message).toBeUndefined()
   expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
   expect(h.activeTools()).toContain('exit_plan_mode')
   expect(h.activeTools()).not.toContain('enter_plan_mode')
@@ -688,8 +684,7 @@ it('shows bilingual status, transcript records and footer preferences', async ()
   expect(h.complete.get('orchestrator')?.('se')?.[0]).toMatchObject({ label: 'setup', hint: 'tup' })
   expect(h.complete.get('orchestrator')?.('status')?.[0].state).toBe('on')
 
-  const initial = await h.emit('before_agent_start', { systemPrompt: [] })
-  const record = h.present({ type: 'message', id: 'm-1', message: initial.message })
+  const record = h.present({ type: 'message', id: 'm-1', message: { customType: RECORD } })
   expect(record).toEqual({ compact: { label: 'Enter plan mode', rows: [] } })
   const exit = h.present({
     type: 'toolCall',
@@ -745,22 +740,16 @@ it('shows bilingual status, transcript records and footer preferences', async ()
 
 it('renders compact localized records and handoffs without internal protocol text', async () => {
   const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
-  const initial = await h.emit('before_agent_start', { systemPrompt: [] })
   const renderer = h.messageRenderers.get(RECORD)
   expect(renderer).toBeDefined()
-  const recordMessage = { ...initial.message, role: 'custom' }
+  const recordMessage = { customType: RECORD, role: 'custom', content: 'Automatic review' }
   const compactRecord = renderer!(recordMessage, { expanded: false }, {})
   expect(compactRecord.render(80)).toEqual(['Enter plan mode'])
   expect(compactRecord.isTranscriptBlockCompact?.()).toBe(true)
   const expandedRecord = renderer!(recordMessage, { expanded: true }, {})
-  expect(expandedRecord.render(80)).toEqual(['Enter plan mode', 'Planner engaged for read-only planning.'])
+  expect(expandedRecord.render(80)).toEqual(['Enter plan mode', 'Automatic review'])
   expect(expandedRecord.render(80).join(' ')).not.toMatch(
     /omp-fusion-lite|exit_plan_mode|enter_plan_mode|Plan accepted|Control returned/,
-  )
-  const repeated = await h.emit('before_agent_start', { systemPrompt: [], prompt: 'same user again' })
-  expect(repeated.message.content).toBe(initial.message.content)
-  expect(renderer!({ ...repeated.message, role: 'custom' }, { expanded: true }, {}).render(80)).toEqual(
-    expandedRecord.render(80),
   )
 
   const exitTool = h.tools.get('exit_plan_mode')

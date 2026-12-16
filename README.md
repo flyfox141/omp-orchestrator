@@ -8,6 +8,8 @@ For multi-step tasks, the Planner and Executor share one native OMP `todo` list.
 
 In Goal mode, the Planner verifies the full objective and calls `goal` with `op: "complete"`. The Planner can use `ask` for decisions. The Executor can use `wait` for background checks and returns evidence for review.
 
+After resuming, the Planner uses current tools and results to assess permissions. It can query `goal` with `op: "get"` when status is unclear. With no active goal, it delivers normally without asking you to switch roles.
+
 ## Get started
 
 Use OMP 19.6.1 and authenticate both models in OMP. Each provider may bill requests and receive project content.
@@ -34,7 +36,7 @@ Try this in an empty working directory.
 
 ## How it works
 
-The Planner passes the plan as text in `exit_plan_mode(plan)`. Expand the handoff in the transcript to read it. If you want a `PLAN.md` in the workspace, ask for it explicitly. The Executor writes the file from the agreed plan. The handoff itself creates no project files.
+By default the full plan goes only in `exit_plan_mode(plan)`. Expand the handoff in the transcript to read it. You can ask the Planner to show the plan and wait for approval before handoff. If you want a `PLAN.md` in the workspace, ask for it explicitly. The Executor writes the file from the agreed plan. The handoff itself creates no project files.
 
 Each new request starts with the Planner. It can answer directly or call `exit_plan_mode` with a plan. The Executor calls `enter_plan_mode` to return a report or ask for a decision. After 30 completed Executor responses, control returns to the Planner for review. This counts model responses, not tool calls.
 
