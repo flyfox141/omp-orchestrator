@@ -20,9 +20,7 @@ export const isVirtual = (model: Model | undefined) =>
   model?.id === 'auto' && (model.provider === 'fusion' || model.provider === 'orchestrator')
 export const identityOf = (model: { provider: string; id: string }) => model.provider + '/' + model.id
 
-// The main session of each artifact root owns one route. Child extension instances share the
-// module and the host's custom API registry with their parent, so this table alone decides
-// which session a provider call serves.
+// Main sessions publish active routes by artifact root for helper permissions and isolation.
 export interface RouteRecord {
   retired: Set<string>
   ctx: ExtensionContext

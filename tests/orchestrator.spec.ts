@@ -1003,6 +1003,33 @@ it('keeps the parent route when a Scout registers the shared provider and then s
   await expect(collect(child, { sessionId: h.sessionId })).rejects.toThrow('no active route')
 })
 
+it('follows the Scout’s parent across native Plan approval and root changes', async () => {
+  const h = await start()
+  await h.setModel(h.model)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  const scout = host()
+  Object.assign(scout.ctx.agent, { kind: 'sub', name: 'scout', id: 'Scout' })
+  scout.pi.registerProvider = h.pi.registerProvider
+  scout.pi.unregisterProvider = h.pi.unregisterProvider
+  orchestrator(scout.pi)
+  scout.emit('session_start')
+  scout.emit('session_shutdown')
+
+  await h.setModel(h.orchestrator)
+  h.ctx.sessionManager.getSessionId = () => 'approved'
+  h.ctx.localProtocolOptions.getSessionId = () => 'approved-root'
+  h.emit('session_switch', { reason: 'new' })
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  await collect(h, { sessionId: 'approved' })
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[0])
+  await handoff(h, 'exit_plan_mode', 'exit', 'implement')
+  await collect(h, { sessionId: 'approved' })
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
+  await expect(collect(h)).rejects.toThrow('retired session')
+  h.emit('session_shutdown')
+  await expect(collect(h, { sessionId: 'approved' })).rejects.toThrow('no active route')
+})
+
 it('uses the owning active route across provider session ids and rejects retired session ids', async () => {
   const h = await start()
   h.aiScript.next = { events: [{ type: 'text', text: 'planner' }] }

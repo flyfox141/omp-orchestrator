@@ -61,7 +61,8 @@ interface Preferences {
 
 // The model picker needs the pair even while another mode owns the conversation.
 // Keep metadata separate from active routes, which also grant helper permissions.
-const registeredPairs = new Map<string, Pick<RouteRecord, 'planner' | 'executor'>>()
+type RegisteredPair = Pick<RouteRecord, 'planner' | 'executor'> & { route?: RouteRecord }
+const registeredPairs = new Map<string, RegisteredPair>()
 
 export function registerOrchestrator(pi: ExtensionAPI): void {
   load()
@@ -77,7 +78,6 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   let rolesResolved = false
   let roleRevision: unknown
   let ownedTool: string | undefined
-  let published: RouteRecord | undefined
   let watch: ReturnType<ExtensionContext['setInterval']> | undefined
   let latestCtx: ExtensionContext | undefined
   let footerTimer: ReturnType<ExtensionContext['setInterval']> | undefined
@@ -105,8 +105,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   }
 
   let root: string | undefined
-  let childRoot: string | undefined
-  const pair: Pick<RouteRecord, 'planner' | 'executor'> = {}
+  const pair: RegisteredPair = {}
+  let owner = pair
   let pairRoot: string | undefined
   function forgetPair() {
     if (pairRoot && registeredPairs.get(pairRoot) === pair) registeredPairs.delete(pairRoot)
@@ -114,9 +114,9 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   }
   let readOnlyChild = false
   function detachRoute() {
-    if (root && orchestratorRoots.get(root) === published) orchestratorRoots.delete(root)
+    if (root && orchestratorRoots.get(root) === pair.route) orchestratorRoots.delete(root)
     root = undefined
-    published = undefined
+    pair.route = undefined
   }
   function publishRoute(ctx: ExtensionContext) {
     if (!active) {
@@ -130,18 +130,15 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     for (const key of ownedKeys) if (!keys.includes(key)) retired.add(key)
     for (const key of keys) retired.delete(key)
     ownedKeys = keys
-    if (!published) {
-      published = { ctx, phase, planner, executor, active: true, keys, retired }
-      orchestratorRoots.set(root, published)
-    } else Object.assign(published, { ctx, phase, planner, executor, keys })
+    if (!pair.route) {
+      pair.route = { ctx, phase, planner, executor, active: true, keys, retired }
+      orchestratorRoots.set(root, pair.route)
+    } else Object.assign(pair.route, { ctx, phase, planner, executor, keys })
   }
 
-  // OMP's shared API registry can invoke the provider installed by a child instance, so the
-  // owning route is resolved per call: by the root a child reported, or by this main session.
-  const publishModel = registerRouteProvider(pi, () => {
-    const record = childRoot ? orchestratorRoots.get(childRoot) : published
-    return record
-  })
+  // A Scout's provider can outlive the Scout. Follow its parent across Plan approval,
+  // which changes the artifact root even when the model pair stays the same.
+  const publishModel = registerRouteProvider(pi, () => owner.route)
   function refreshSelection(ctx: ExtensionContext) {
     if (!active) return
     const target = ctx.models.list().find(isOrchestrator)
@@ -240,7 +237,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
 
   function sync(ctx: ExtensionContext, updateTools = true, persistReset = true, refreshRoles = true) {
     if (ctx.agent.kind !== 'main') {
-      if (published) detachRoute()
+      if (pair.route) detachRoute()
       active = false
       return
     }
@@ -584,12 +581,14 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
 
   function restore(event: { type: string }, ctx: ExtensionContext) {
     if (ctx.agent.kind !== 'main') {
-      childRoot = sessionRoot(ctx)
+      const childRoot = sessionRoot(ctx)
       const parent = registeredPairs.get(childRoot)
+      owner = parent ?? pair
       if (parent) publishModel(parent.planner, parent.executor)
       readOnlyChild ||= isHelper(ctx.agent, orchestratorRoots, childRoot)
       return
     }
+    owner = pair
     version++
     pickVersion++
     cancelPending()
