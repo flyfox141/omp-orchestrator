@@ -12,7 +12,7 @@ After resuming, the Planner uses current tools and results to assess permissions
 
 ## Get started
 
-Use OMP 19.6.1 and authenticate both models in OMP. Each provider may bill requests and receive project content.
+OMP 19.7.0 is the tested baseline. Authenticate both models in OMP. Each provider may bill requests and receive project content.
 
 Disable or uninstall an older plugin that registers `orchestrator/auto` before installing, including `omp-fusion-lite`.
 
@@ -49,6 +49,8 @@ Use `/orchestrator ui` for display options, `/orchestrator usage` for session co
 Works independently or alongside [omp-fusion](https://github.com/flyfox141/omp-fusion).
 
 ## Development
+
+[OMP compatibility](https://github.com/flyfox141/omp-orchestrator/actions/workflows/omp-compatibility.yml) runs on pushes to `main`, pull requests, daily and on demand. Before upgrading, check that both `pinned` and `latest` pass and confirm the SDK versions in the run summary. These jobs run type checks and tests with a simulated host. They use no model credentials and never upgrade your OMP installation. Verify live handoffs after an upgrade.
 
 Node.js 24 · pnpm 11
 
