@@ -46,6 +46,8 @@ Role lookup follows `planner → lead → task` and `executor → sidekick → s
 
 Use `/orchestrator ui` for display options, `/orchestrator usage` for session costs and `/orchestrator language zh` for Chinese. Run `/orchestrator off` to return to the Planner model.
 
+When you switch to a regular model in the same session, the first request reminds it to continue directly without the handoff tools. Plans and tool results stay in the conversation.
+
 Works independently or alongside [omp-fusion](https://github.com/flyfox141/omp-fusion).
 
 ## Development

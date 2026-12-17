@@ -23,6 +23,8 @@ export const identityOf = (model: { provider: string; id: string }) => model.pro
 // Main sessions publish active routes by artifact root for helper permissions and isolation.
 export interface RouteRecord {
   retired: Set<string>
+  // A switch or clear can reuse both the route object and session ID.
+  generation: number
   ctx: ExtensionContext
   phase: Phase
   planner?: ResolvedRole
@@ -31,6 +33,28 @@ export interface RouteRecord {
   keys: string[]
 }
 export const orchestratorRoots = new Map<string, RouteRecord>()
+
+function admit(route: RouteRecord | undefined, id: string | undefined) {
+  if (!route) throw Error('Orchestrator: no active route for this session')
+  if (typeof id === 'string') {
+    if (route.retired.has(id)) throw Error('Orchestrator: request belongs to a retired session')
+    // OMP also accepts custom routing IDs. Reject only known foreign owners.
+    if (orchestratorRoots.size > 1 && !route.keys.includes(id)) {
+      for (const other of orchestratorRoots.values()) {
+        if (other.keys.includes(id)) throw Error('Orchestrator: request belongs to a different session')
+      }
+    }
+  }
+  if (!route.active || route.ctx.agent.kind !== 'main') throw Error('Orchestrator: inactive')
+  if (!isOrchestrator(route.ctx.models.current()))
+    throw Error('Orchestrator: select orchestrator/auto with /model')
+  const planning = route.phase === 'plan'
+  const role = planning ? route.planner : route.executor
+  const roleKind: 'planner' | 'executor' = planning ? 'planner' : 'executor'
+  if (!role) throw Error('Orchestrator: ' + roleKind + ' role unavailable. Run /orchestrator setup.')
+  if (isVirtual(role.model)) throw Error('Orchestrator: refusing recursive virtual model route')
+  return { route, role, roleKind } as const
+}
 
 export function modelEntry(planner?: ResolvedRole, executor?: ResolvedRole): ProviderModelConfig {
   const left = planner?.model,
@@ -84,31 +108,13 @@ export function registerRouteProvider(pi: ExtensionAPI, owner: () => RouteRecord
       streamSimple(_model, context: Context, options?: SimpleStreamOptions) {
         const out = createAssistantMessageEventStream()
         void (async () => {
-          const route = owner()
-          if (!route) throw Error('Orchestrator: no active route for this session')
-          const id = options?.sessionId
-          if (typeof id === 'string') {
-            if (route.retired.has(id)) throw Error('Orchestrator: request belongs to a retired session')
-            // OMP also accepts custom routing IDs. Reject only known foreign owners.
-            if (orchestratorRoots.size > 1 && !route.keys.includes(id)) {
-              for (const other of orchestratorRoots.values()) {
-                if (other.keys.includes(id))
-                  throw Error('Orchestrator: request belongs to a different session')
-              }
-            }
-          }
-          if (!route.active || route.ctx.agent.kind !== 'main') throw Error('Orchestrator: inactive')
-          if (!isOrchestrator(route.ctx.models.current()))
-            throw Error('Orchestrator: select orchestrator/auto with /model')
-          const planning = route.phase === 'plan'
-          const role = planning ? route.planner : route.executor
-          const roleKind = planning ? 'planner' : 'executor'
-          if (!role) throw Error('Orchestrator: ' + roleKind + ' role unavailable. Run /orchestrator setup.')
+          const { route, role, roleKind } = admit(owner(), options?.sessionId)
+          const generation = route.generation
           const model = role.model
-          if (isVirtual(model)) throw Error('Orchestrator: refusing recursive virtual model route')
           const ctx = route.ctx
           // The phase decides which tools the backing model may even see.
-          const visible = (tool: { name: string }) => allowedTool(route.phase, tool.name)
+          const phase = route.phase
+          const visible = (tool: { name: string }) => allowedTool(phase, tool.name)
           const effectiveContext = {
             ...context,
             tools: context.tools?.filter(visible),
@@ -118,6 +124,17 @@ export function registerRouteProvider(pi: ExtensionAPI, owner: () => RouteRecord
             signal: options?.signal,
           })
           if (!apiKey) throw Error('Orchestrator: ' + roleKind + ' authentication unavailable')
+          // Authentication can finish after a handoff, session reset or role change.
+          if (
+            options?.signal?.aborted ||
+            owner() !== route ||
+            route.generation !== generation ||
+            route.phase !== phase ||
+            route[roleKind]?.selector !== role.selector ||
+            !route.active ||
+            !isOrchestrator(route.ctx.models.current())
+          )
+            throw Error('Orchestrator: request superseded while resolving authentication')
           const { effort } = role
           const inner = streamSimple(model, effectiveContext, {
             ...(options ?? {}),

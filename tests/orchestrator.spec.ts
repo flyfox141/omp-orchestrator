@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 import { it, expect, afterEach, vi } from 'vitest'
 import { stripVTControlCharacters as plain } from 'node:util'
 import { host, roles } from './host.js'
@@ -174,7 +175,19 @@ it('routes planner, executor and handback to real targets with independent effor
     ((h.aiScript.calls.at(-1)?.context as { tools?: Array<{ name: string }> } | undefined)?.tools ?? []).map(
       (tool) => tool.name,
     ),
-  ).toEqual(['read', 'todo', 'goal', 'ask', 'write', 'edit', 'lsp', 'ast_grep', 'wait', 'eval', 'enter_plan_mode'])
+  ).toEqual([
+    'read',
+    'todo',
+    'goal',
+    'ask',
+    'write',
+    'edit',
+    'lsp',
+    'ast_grep',
+    'wait',
+    'eval',
+    'enter_plan_mode',
+  ])
   expect(h.emit('tool_call', { toolName: 'todo', input: { op: 'done' } })).toBeUndefined()
   expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
   expect(h.aiScript.calls.at(-1)?.options).toMatchObject({
@@ -505,6 +518,33 @@ it('restores executor phase and progress on a branch only while Orchestrator is 
   expect(normal.activeTools()).not.toContain('exit_plan_mode')
   expect(normal.activeTools()).not.toContain('enter_plan_mode')
   expect(await normal.emit('context', { messages: [] })).toBeUndefined()
+})
+
+it.each(['plan', 'execute'])('retires %s instructions once on ordinary Goal resume', async (phase) => {
+  const h = await start()
+  if (phase === 'execute') await handoff(h, 'exit_plan_mode', 'exit', 'implement')
+  const plan = { role: 'toolResult', toolName: 'exit_plan_mode', content: [] }
+  const { messages } = await h.emit('context', { messages: [plan] })
+  await h.setModel(h.model)
+  await h.emit('before_agent_start', { reason: 'revive', systemPrompt: [] })
+  const resumed = await h.emit('context', { messages })
+  expect(resumed.messages).toEqual([plan, expect.objectContaining({ role: 'developer', synthetic: true })])
+  expect(promptOf(resumed)).toContain('exit_plan_mode')
+  expect(promptOf(resumed)).toContain('enter_plan_mode')
+  expect(h.activeTools()).not.toContain('exit_plan_mode')
+  expect(h.activeTools()).not.toContain('enter_plan_mode')
+  expect(await h.emit('context', { messages: [plan] })).toBeUndefined()
+})
+
+it.each(['session_clear', 'session_switch', 'fusion'])('drops exit guidance on %s', async (event) => {
+  const h = await start()
+  await h.emit('context', { messages: [] })
+  if (event === 'fusion') {
+    await h.setModel(h.foreign)
+    expect(await h.emit('context', { messages: [] })).toBeUndefined()
+  } else await h.emit(event)
+  await h.setModel(h.model)
+  expect(await h.emit('context', { messages: [] })).toBeUndefined()
 })
 
 it('off switches to the planner model, restores tools and stays inert until orchestrator/auto is reselected', async () => {
@@ -1112,4 +1152,45 @@ it('keeps response-30 tool preflight and explicit handback working', async () =>
   expect(returned.details).toEqual({ phase: 'plan', report: 'finished' })
   expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
   expect(h.sentMessages).toHaveLength(1)
+})
+
+it.each(['session_switch', 'session_shutdown', 'session_clear', 'handoff', 'off', 'role', 'abort'])(
+  'rejects a pending credential lookup after %s',
+  async (event) => {
+    const h = await start()
+    const controller = new AbortController()
+    const auth = Promise.withResolvers<string>()
+    h.ctx.modelRegistry.getApiKey.mockReturnValueOnce(auth.promise)
+    const pending = collect(h, { signal: controller.signal })
+    if (event === 'handoff') await handoff(h, 'exit_plan_mode', 'exit', 'go')
+    else if (event === 'off') await h.cmd('orchestrator', 'off')
+    else if (event === 'abort') controller.abort()
+    else if (event === 'role') {
+      roles.planner = 'magpie/worker'
+      await h.emit('before_agent_start', { systemPrompt: [] })
+    } else h.emit(event)
+    auth.resolve('key/magpie/lead')
+    await expect(pending).rejects.toThrow('Orchestrator')
+    expect(h.aiScript.calls).toHaveLength(0)
+  },
+)
+
+it('forgets the saved phase before a native reset boundary but keeps UI preferences', async () => {
+  const original = await start()
+  await handoff(original, 'exit_plan_mode', 'exit-1', 'go')
+  original.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  original.ctx.ui.select.mockResolvedValueOnce('off')
+  await original.cmd('orchestrator', 'ui')
+  // A native /clear keeps the journal and records a boundary after the old entries.
+  const saved = [...original.entries, { type: 'reset_boundary', id: 'boundary' }]
+  const restored = install()
+  restored.entries.push(...saved)
+  await restored.setModel(restored.orchestrator)
+  await restored.emit('session_start')
+  expect(restored.activeTools()).toContain('exit_plan_mode')
+  expect(restored.activeTools()).not.toContain('enter_plan_mode')
+  expect(promptOf(await restored.emit('context', { messages: [] }))).toContain('Current role: Planner')
+  // The footer preference predates the boundary too, but it is a durable setting, not session state.
+  restored.emit('turn_start')
+  expect(restored.ctx.ui.setStatus.mock.calls.at(-1)?.[1]).toBeUndefined()
 })

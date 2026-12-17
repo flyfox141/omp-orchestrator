@@ -46,6 +46,8 @@ Planner 可以派发 `scout`、`reviewer` 和 `security-reviewer`。插件将这
 
 用 `/orchestrator ui` 调整显示， `/orchestrator usage` 查看费用， `/orchestrator language zh` 切换到中文。用 `/orchestrator off` 返回 Planner 模型。
 
+在同一会话中切换到普通模型后，首个请求会提醒模型直接继续任务，停止使用交接工具。历史计划和工具结果依然保留。
+
 可独立安装，也能和 [omp-fusion](https://github.com/flyfox141/omp-fusion) 同时安装。
 
 ## 开发

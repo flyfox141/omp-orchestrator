@@ -131,9 +131,9 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     for (const key of keys) retired.delete(key)
     ownedKeys = keys
     if (!pair.route) {
-      pair.route = { ctx, phase, planner, executor, active: true, keys, retired }
+      pair.route = { ctx, phase, planner, executor, active: true, keys, retired, generation: version }
       orchestratorRoots.set(root, pair.route)
-    } else Object.assign(pair.route, { ctx, phase, planner, executor, keys })
+    } else Object.assign(pair.route, { ctx, phase, planner, executor, keys, generation: version })
   }
 
   // A Scout's provider can outlive the Scout. Follow its parent across Plan approval,
@@ -523,10 +523,14 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     return applyOwnedTools(ctx).then(() => ({ systemPrompt: [...base, orchestratorGuidance()] }))
   })
 
+  // Track actual requests, not menu selections. Goal resume can skip before_agent_start.
+  let lastRequestOrchestrated = false
   pi.on('context', (event, ctx) => {
     if (ctx.agent.kind !== 'main') return
     sync(ctx, false, true, false)
-    if (!active) return
+    const exiting = lastRequestOrchestrated && !active && !isVirtual(ctx.models.current())
+    lastRequestOrchestrated = active
+    if (!active && !exiting) return
     const messages = event.messages.filter((message) => {
       if (
         message.role === 'developer' &&
@@ -539,7 +543,10 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     })
     messages.push({
       role: 'developer',
-      content: phasePrompt(phase, count, review),
+      content: active
+        ? phasePrompt(phase, count, review)
+        : 'Orchestrator mode has ended. Continue the current task directly using the available tools. ' +
+          'Prior Planner and Executor instructions no longer apply. Do not call exit_plan_mode or enter_plan_mode.',
       attribution: 'agent',
       synthetic: true,
       timestamp: Date.now(),
@@ -588,6 +595,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       readOnlyChild ||= isHelper(ctx.agent, orchestratorRoots, childRoot)
       return
     }
+    lastRequestOrchestrated = false
     owner = pair
     version++
     pickVersion++
@@ -598,6 +606,9 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     let savedUi: { statusBar?: boolean } | undefined
     let savedState: SavedState | undefined
     for (const entry of ctx.sessionManager.getBranch()) {
+      // A native /clear keeps the journal and marks the reset: phase state recorded before the
+      // boundary describes a conversation that no longer exists. UI preferences are durable.
+      if (entry.type === 'reset_boundary') savedState = undefined
       if (entry.type !== 'custom') continue
       if (entry.customType === UI) {
         const data = entry.data as { statusBar?: unknown } | undefined
@@ -643,6 +654,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   pi.on('session_tree', restore)
   pi.on('session_clear', (_, ctx) => {
     if (ctx.agent.kind !== 'main') return
+    lastRequestOrchestrated = false
     version++
     pickVersion++
     cancelPending()
