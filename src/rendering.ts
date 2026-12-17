@@ -83,15 +83,18 @@ export function registerHandoffTools(pi: ExtensionAPI, execute: HandoffExecutor)
       kind: EXIT,
       field: 'plan',
       description:
-        'Planner-only handoff. Call ALONE with a concrete implementation plan to enable the Executor role for the next request.',
+        'Planner-only handoff. Call ALONE with a concrete implementation plan to enable the Executor role ' +
+        'for the next request.',
       detail:
-        'Complete plan including decisions, implementation steps and how to verify the result. Include any required plan file contents.',
+        'Complete plan including decisions, implementation steps and how to verify the result. ' +
+        'Include any required plan file contents.',
     },
     {
       kind: ENTER,
       field: 'report',
       description:
-        'Executor-only handoff. Call ALONE with a concise report when blocked, needing a decision/review, or finished to return control to the Planner.',
+        'Executor-only handoff. Call ALONE with a concise report when blocked, needing a decision/review, ' +
+        'or finished to return control to the Planner.',
       detail: 'Concise executor report for the Planner.',
     },
   ]

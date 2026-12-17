@@ -91,15 +91,15 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   let turnPhase: Phase | undefined
   let ui: Preferences = { statusBar: true }
   const allowances = new Map<string, Allowance>()
-  const cancelled = new Map<string, true>()
+  const cancelled = new Set<string>()
   const batches = new Map<string, { size: number; handoff: boolean }>()
   const transcript: TranscriptMemory = registerHandoffTools(pi, executeHandoff)
   const retired = new Set<string>()
   let ownedKeys: string[] = []
   function cancelPending() {
     for (const id of allowances.keys()) {
-      cancelled.set(id, true)
-      if (cancelled.size > 200) cancelled.delete(cancelled.keys().next().value!)
+      cancelled.add(id)
+      if (cancelled.size > 200) cancelled.delete(cancelled.values().next().value!)
     }
     allowances.clear()
   }
@@ -350,6 +350,15 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     refreshFooter(ctx)
   }
 
+  // Check the destination first at both authorization and execution. Roles can change between them.
+  function unavailableRole(kind: string) {
+    const missingPlanner = !planner || isVirtual(planner.model)
+    const missingExecutor = !executor || isVirtual(executor.model)
+    if (missingPlanner && missingExecutor) return kind === EXIT ? 'executor' : 'planner'
+    if (missingPlanner) return 'planner'
+    if (missingExecutor) return 'executor'
+  }
+
   async function executeHandoff(kind: string, toolCallId: string, params: unknown, ctx: ExtensionContext) {
     const payload = rolePayload(kind, params)
     if (!payload) throw Error(kind + ' requires a non-empty ' + (kind === EXIT ? 'plan' : 'report') + '.')
@@ -371,47 +380,25 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
           : 'Orchestrator: enter_plan_mode is only valid during execution.',
       )
     }
-    if (kind === EXIT) {
-      if (!executor || isVirtual(executor.model))
-        throw Error('Orchestrator: executor role unavailable. Run /orchestrator setup.')
-      if (!planner || isVirtual(planner.model))
-        throw Error('Orchestrator: planner role unavailable. Run /orchestrator setup.')
-      phase = 'execute'
-      count = 0
-      review = false
-      appendState()
-      publishRoute(ctx)
-      await applyOwnedTools(ctx)
-      refreshFooter(ctx)
-      return {
-        content: [
-          {
-            type: 'text' as const,
-            text: 'Plan accepted. Execution mode is active for the next request. Implement the plan; call enter_plan_mode with a concise report when done, blocked, or ready for review.',
-          },
-        ],
-        details: { phase: 'execute', plan: payload },
-      }
-    }
-    if (!planner || isVirtual(planner.model))
-      throw Error('Orchestrator: planner role unavailable. Run /orchestrator setup.')
-    if (!executor || isVirtual(executor.model))
-      throw Error('Orchestrator: executor role unavailable. Run /orchestrator setup.')
-    phase = 'plan'
+    const missing = unavailableRole(kind)
+    if (missing) throw Error(`Orchestrator: ${missing} role unavailable. Run /orchestrator setup.`)
+
+    const executing = kind === EXIT
+    phase = executing ? 'execute' : 'plan'
     count = 0
     review = false
     appendState()
     publishRoute(ctx)
     await applyOwnedTools(ctx)
     refreshFooter(ctx)
+
+    const text = executing
+      ? 'Plan accepted. Execution mode is active for the next request. Implement the plan; ' +
+        'call enter_plan_mode with a concise report when done, blocked, or ready for review.'
+      : 'Control returned to the Planner for the next request. The report has been recorded.'
     return {
-      content: [
-        {
-          type: 'text' as const,
-          text: 'Control returned to the Planner for the next request. The report has been recorded.',
-        },
-      ],
-      details: { phase: 'plan', report: payload },
+      content: [{ type: 'text' as const, text }],
+      details: executing ? { phase: 'execute', plan: payload } : { phase: 'plan', report: payload },
     }
   }
 
@@ -448,7 +435,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       return
     }
     const batch = batches.get(event.toolCallId)
-    if (batch && batch.handoff && batch.size > 1)
+    if (batch && batch.size > 1 && (batch.handoff || HANDOFF[name]))
       return {
         block: true,
         reason: bi(
@@ -457,14 +444,6 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         ),
       }
     if (HANDOFF[name]) {
-      if (batch && batch.size > 1)
-        return {
-          block: true,
-          reason: bi(
-            '交接工具必须单独调用；混合工具批次已拒绝',
-            'Handoff tools must be called alone; mixed tool batches are blocked.',
-          ),
-        }
       if (name === EXIT && phase !== 'plan')
         return {
           block: true,
@@ -484,37 +463,20 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
             name + ' requires a non-empty ' + (name === EXIT ? 'plan' : 'report') + '.',
           ),
         }
-      if (name === EXIT && (!executor || isVirtual(executor.model)))
+      const missing = unavailableRole(name)
+      if (missing)
         return {
           block: true,
-          reason: bi(
-            '执行模型不可用，请用 /orchestrator setup 设置',
-            'Executor role unavailable. Run /orchestrator setup.',
-          ),
-        }
-      if (name === ENTER && (!planner || isVirtual(planner.model)))
-        return {
-          block: true,
-          reason: bi(
-            '规划模型不可用，请用 /orchestrator setup 设置',
-            'Planner role unavailable. Run /orchestrator setup.',
-          ),
-        }
-      if (name === EXIT && (!planner || isVirtual(planner.model)))
-        return {
-          block: true,
-          reason: bi(
-            '规划模型不可用，请用 /orchestrator setup 设置',
-            'Planner role unavailable. Run /orchestrator setup.',
-          ),
-        }
-      if (name === ENTER && (!executor || isVirtual(executor.model)))
-        return {
-          block: true,
-          reason: bi(
-            '执行模型不可用，请用 /orchestrator setup 设置',
-            'Executor role unavailable. Run /orchestrator setup.',
-          ),
+          reason:
+            missing === 'executor'
+              ? bi(
+                  '执行模型不可用，请用 /orchestrator setup 设置',
+                  'Executor role unavailable. Run /orchestrator setup.',
+                )
+              : bi(
+                  '规划模型不可用，请用 /orchestrator setup 设置',
+                  'Planner role unavailable. Run /orchestrator setup.',
+                ),
         }
       const key = sessionRoot(ctx)
       if (allowances.has(event.toolCallId))

@@ -15,8 +15,7 @@ interface UsageEntry {
   }
 }
 
-// Session journals only. Child journals are scanned nowhere: the Planner's helpers are read-only
-// and the Executor implements directly, so no agent outside this session bills the user.
+// This subtotal covers the current journal across branches. Separate helper journals are excluded.
 export async function orchestratorUsage(ctx: ExtensionContext) {
   let total = 0
   let incomplete = false

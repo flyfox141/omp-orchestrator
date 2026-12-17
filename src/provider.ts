@@ -94,7 +94,8 @@ export function registerRouteProvider(pi: ExtensionAPI, owner: () => RouteRecord
             // OMP also accepts custom routing IDs. Reject only known foreign owners.
             if (orchestratorRoots.size > 1 && !route.keys.includes(id)) {
               for (const other of orchestratorRoots.values()) {
-                if (other.keys.includes(id)) throw Error('Orchestrator: request belongs to a different session')
+                if (other.keys.includes(id))
+                  throw Error('Orchestrator: request belongs to a different session')
               }
             }
           }
