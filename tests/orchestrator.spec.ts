@@ -918,6 +918,41 @@ it('only reconciles owned handoff tools and preserves host tool changes and off 
   expect(h.activeTools()).toEqual(['read', 'grep'])
 })
 
+it('refreshes shared capabilities even when the base limits stay equal', async () => {
+  const h = await start()
+  const selected = () => ({ ...h.orchestrator, ...h.providers.get('orchestrator').models[0] })
+  h.ctx.models.list = () => [...h.models, selected()]
+  const common = {
+    reasoning: true, input: ['text', 'image'], tokenizer: 'o200k', snapcompactShape: { variant: '8on22-bw' },
+  }
+  Object.assign(h.models[0], common, {
+    contextWindow: 200000, maxContextWindow: 1000000, imageCountBudget: 45,
+    thinking: { mode: 'anthropic-adaptive', efforts: ['low', 'medium', 'high'], defaultLevel: 'medium' },
+  })
+  Object.assign(h.models[1], common, {
+    contextWindow: 400000, imageCountBudget: 12, supportsTools: false,
+    thinking: { mode: 'effort', efforts: ['low', 'high', 'max'] },
+  })
+  const refresh = () => h.emit('before_agent_start', { systemPrompt: [] })
+  await refresh()
+  expect(h.ctx.models.current()).toMatchObject({
+    ...common, maxContextWindow: 400000, imageCountBudget: 12, supportsTools: false,
+    thinking: { efforts: ['low', 'high'] },
+  })
+  expect(selected().thinking.defaultLevel).toBeUndefined()
+  Object.assign(h.models[1], { imageCountBudget: 8 })
+  await refresh()
+  expect(h.ctx.models.current()).toMatchObject({ imageCountBudget: 8 })
+  Object.assign(h.models[1], { imageCountBudget: undefined, tokenizer: 'deepseek-v3', snapcompactShape: undefined,
+    thinking: { mode: 'effort', efforts: ['max'] } })
+  await refresh()
+  for (const key of ['imageCountBudget', 'tokenizer', 'snapcompactShape', 'thinking'])
+    expect(selected()[key]).toBeUndefined()
+  h.setModel.mockClear()
+  await refresh()
+  expect(h.setModel).not.toHaveBeenCalled()
+})
+
 it('refreshes selected orchestrator metadata but does not override a manual model choice', async () => {
   const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
   const oldOrchestrator = { provider: 'orchestrator', id: 'auto', contextWindow: 1000, maxTokens: 100 }

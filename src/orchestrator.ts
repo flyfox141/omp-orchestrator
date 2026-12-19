@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { settings } from '@oh-my-pi/pi-coding-agent'
 import { bi, load, save } from './preferences.js'
@@ -139,6 +140,10 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   // A Scout's provider can outlive the Scout. Follow its parent across Plan approval,
   // which changes the artifact root even when the model pair stays the same.
   const publishModel = registerRouteProvider(pi, () => owner.route)
+  const capabilities = [
+    'contextWindow', 'maxTokens', 'maxContextWindow', 'input', 'imageCountBudget', 'imageInputDecoder',
+    'snapcompactShape', 'tokenizer', 'supportsTools', 'reasoning', 'thinking', 'promptCache', 'cost',
+  ] as const
   function refreshSelection(ctx: ExtensionContext) {
     if (!active) return
     const target = ctx.models.list().find(isOrchestrator)
@@ -147,9 +152,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       target &&
       current &&
       isOrchestrator(current) &&
-      (current.contextWindow !== target.contextWindow ||
-        current.maxTokens !== target.maxTokens ||
-        current.maxContextWindow !== target.maxContextWindow)
+      capabilities.some((key) => !isDeepStrictEqual(current[key], target[key]))
     )
       void pi.setModel(target).catch(() => ctx.ui.notify('/model orchestrator/auto', 'warning'))
   }

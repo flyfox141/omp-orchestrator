@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { ExtensionAPI, ExtensionContext, ProviderModelConfig } from '@oh-my-pi/pi-coding-agent'
 import {
   createAssistantMessageEventStream,
@@ -56,6 +57,15 @@ function admit(route: RouteRecord | undefined, id: string | undefined) {
   return { route, role, roleKind } as const
 }
 
+function sharedThinking(left: Model, right: Model): Model['thinking'] {
+  if (!left.reasoning || !right.reasoning || !left.thinking || !right.thinking) return
+  if (isDeepStrictEqual(left.thinking, right.thinking)) return left.thinking
+  const other = right.thinking.efforts
+  const efforts = left.thinking.efforts.filter((level) => other.includes(level))
+  // Only advertise selectable levels. The actual model handles its own wire mapping.
+  if (efforts.length) return { mode: 'effort', efforts }
+}
+
 export function modelEntry(planner?: ResolvedRole, executor?: ResolvedRole): ProviderModelConfig {
   const left = planner?.model,
     right = executor?.model
@@ -67,24 +77,33 @@ export function modelEntry(planner?: ResolvedRole, executor?: ResolvedRole): Pro
     values.filter((value): value is number => typeof value === 'number' && value > 0)
   const windows = positive([left?.contextWindow, right?.contextWindow])
   const tokens = positive([left?.maxTokens, right?.maxTokens])
-  const extended = positive([left?.maxContextWindow, right?.maxContextWindow])
-  return {
+  const contextWindow = windows.length ? Math.min(...windows) : 200000
+  const ceiling = Math.min(left?.maxContextWindow ?? left?.contextWindow ?? contextWindow,
+    right?.maxContextWindow ?? right?.contextWindow ?? contextWindow)
+  const entry = {
     id: 'auto',
     name: bi('Orchestrator · 自动', 'Orchestrator · auto'),
-    input: (inputs.length ? inputs : ['text']) as ('text' | 'image')[],
+    input: inputs.length ? inputs : ['text'],
+    imageCountBudget: left?.imageCountBudget && right?.imageCountBudget
+      ? Math.min(left.imageCountBudget, right.imageCountBudget) : undefined,
+    imageInputDecoder: left?.imageInputDecoder ?? right?.imageInputDecoder,
+    snapcompactShape: isDeepStrictEqual(left?.snapcompactShape, right?.snapcompactShape)
+      ? left?.snapcompactShape : undefined,
+    tokenizer: left?.tokenizer === right?.tokenizer ? left?.tokenizer : undefined,
+    supportsTools: left?.supportsTools === false || right?.supportsTools === false
+      ? false : left?.supportsTools && right?.supportsTools,
     reasoning:
       left && right
         ? Boolean(left.reasoning && right.reasoning)
         : (left?.reasoning ?? right?.reasoning ?? true),
-    thinking: left?.thinking ?? right?.thinking,
+    thinking: left && right ? sharedThinking(left, right) : undefined,
     cost: left?.cost ?? right?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: windows.length ? Math.min(...windows) : 200000,
+    contextWindow,
     maxTokens: tokens.length ? Math.min(...tokens) : 32000,
-    maxContextWindow: extended.length ? Math.min(...extended) : undefined,
-    ...(left?.promptCache || right?.promptCache
-      ? { promptCache: left?.promptCache ?? right?.promptCache }
-      : {}),
-  }
+    maxContextWindow: ceiling > contextWindow ? ceiling : undefined,
+    promptCache: isDeepStrictEqual(left?.promptCache, right?.promptCache) ? left?.promptCache : undefined,
+  } satisfies ProviderModelConfig & Partial<Model>
+  return entry
 }
 
 /**
