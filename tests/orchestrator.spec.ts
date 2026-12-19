@@ -783,30 +783,32 @@ it('renders compact localized records and handoffs without internal protocol tex
   const renderer = h.messageRenderers.get(RECORD)
   expect(renderer).toBeDefined()
   const recordMessage = { customType: RECORD, role: 'custom', content: 'Automatic review' }
-  const compactRecord = renderer!(recordMessage, { expanded: false }, {})
-  expect(compactRecord.render(80)).toEqual(['Enter plan mode'])
+  const theme = { fg: (color: string, text: string) => (color === 'dim' ? `\x1b[2m${text}\x1b[22m` : text) }
+  const dot = theme.fg('dim', '•')
+  const compactRecord = renderer!(recordMessage, { expanded: false }, theme)
+  expect(compactRecord.render(80)).toEqual([`${dot} Enter plan mode`])
   expect(compactRecord.isTranscriptBlockCompact?.()).toBe(true)
-  const expandedRecord = renderer!(recordMessage, { expanded: true }, {})
-  expect(expandedRecord.render(80)).toEqual(['Enter plan mode', 'Automatic review'])
+  const expandedRecord = renderer!(recordMessage, { expanded: true }, theme)
+  expect(expandedRecord.render(80)).toEqual([`${dot} Enter plan mode`, 'Automatic review'])
   expect(expandedRecord.render(80).join(' ')).not.toMatch(
     /omp-fusion-lite|exit_plan_mode|enter_plan_mode|Plan accepted|Control returned/,
   )
 
   const exitTool = h.tools.get('exit_plan_mode')
   const enterTool = h.tools.get('enter_plan_mode')
-  const theme = {}
   const compactExit = exitTool.renderCall(
     { plan: 'Line one\nLine two' },
     { expanded: false, isPartial: false },
     theme,
   )
-  expect(compactExit.render(80)).toEqual(['Exit plan mode'])
+  expect(compactExit.render(80)).toEqual([`${dot} Exit plan mode`])
+  expect(compactExit.render(6)).toEqual([`${dot} Exit`, ' plan ', 'mode'])
   expect(compactExit.isTranscriptBlockCompact?.()).toBe(true)
   expect(
     exitTool
       .renderCall({ plan: 'Line one\nLine two' }, { expanded: true, isPartial: false }, theme)
       .render(80),
-  ).toEqual(['Exit plan mode', 'Line one', 'Line two'])
+  ).toEqual([`${dot} Exit plan mode`, 'Line one', 'Line two'])
   expect(
     exitTool.renderResult(
       {
@@ -839,12 +841,12 @@ it('renders compact localized records and handoffs without internal protocol tex
     enterTool
       .renderCall({ report: 'Need a decision' }, { expanded: false, isPartial: false }, theme)
       .render(80),
-  ).toEqual(['Enter plan mode'])
+  ).toEqual([`${dot} Enter plan mode`])
   expect(
     enterTool
       .renderCall({ report: 'Need a decision' }, { expanded: true, isPartial: false }, theme)
       .render(80),
-  ).toEqual(['Enter plan mode', 'Need a decision'])
+  ).toEqual([`${dot} Enter plan mode`, 'Need a decision'])
   expect(
     enterTool.renderResult(
       {
@@ -873,15 +875,15 @@ it('renders compact localized records and handoffs without internal protocol tex
   })
 
   await h.cmd('orchestrator', 'language zh')
-  expect(renderer!({ ...recordMessage, role: 'custom' }, { expanded: false }, {}).render(80)).toEqual([
-    '进入计划模式 · Planner',
+  expect(renderer!(recordMessage, { expanded: false }, theme).render(80)).toEqual([
+    `${dot} 进入计划模式 · Planner`,
   ])
   expect(exitTool.renderCall({ plan: 'x' }, { expanded: false, isPartial: false }, theme).render(80)).toEqual(
-    ['退出计划模式 · Executor'],
+    [`${dot} 退出计划模式 · Executor`],
   )
   expect(
     enterTool.renderCall({ report: 'x' }, { expanded: false, isPartial: false }, theme).render(80),
-  ).toEqual(['进入计划模式 · Planner'])
+  ).toEqual([`${dot} 进入计划模式 · Planner`])
   expect(h.present({ type: 'message', id: 'zh-record', message: recordMessage })).toEqual({
     compact: { label: '进入计划模式 · Planner', rows: [] },
   })

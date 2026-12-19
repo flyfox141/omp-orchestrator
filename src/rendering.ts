@@ -61,10 +61,14 @@ function wrapRows(lines: string[], width: number) {
     })
   })
 }
-export function extensionRows(expanded: boolean, lines: string[]) {
+export function extensionRows(expanded: boolean, lines: string[], bullet?: string) {
+  // OMP adds its own bullet to presenter labels. Wrap custom headings before applying ANSI color.
+  if (bullet) lines[0] = '• ' + lines[0]
   return {
     render(width: number) {
-      return wrapRows(lines, width)
+      const rows = wrapRows(lines, width)
+      if (bullet) rows[0] = bullet + rows[0].slice(1)
+      return rows
     },
     isTranscriptBlockCompact() {
       return !expanded
@@ -111,13 +115,13 @@ export function registerHandoffTools(pi: ExtensionAPI, execute: HandoffExecutor)
       } as Record<string, unknown>,
       defaultInactive: true,
       approval: 'read',
-      renderCall(args, options) {
+      renderCall(args, options, theme) {
         const lines = [handoffLabel(kind)]
         if (options.expanded) {
           const payload = textField(args, field).trim()
           if (payload) lines.push(...payload.split('\n'))
         }
-        return extensionRows(options.expanded, lines)
+        return extensionRows(options.expanded, lines, theme.fg('dim', '•'))
       },
       renderResult(result, options) {
         if (!result.isError) return
@@ -129,13 +133,13 @@ export function registerHandoffTools(pi: ExtensionAPI, execute: HandoffExecutor)
     })
   }
 
-  pi.registerMessageRenderer(RECORD, (message, options) => {
+  pi.registerMessageRenderer(RECORD, (message, options, theme) => {
     const lines = [planEntryLabel()]
     if (options.expanded) {
       const content = textContent(message.content).trim()
       if (content) lines.push(...content.split('\n'))
     }
-    return extensionRows(options.expanded, lines)
+    return extensionRows(options.expanded, lines, theme.fg('dim', '•'))
   })
 
   // Remember rendered blocks so a language switch can ask the host to redraw them.
