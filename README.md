@@ -46,6 +46,8 @@ Role lookup follows `planner → lead → task` and `executor → sidekick → s
 
 Use `/orchestrator ui` for display options, `/orchestrator usage` for session costs and `/orchestrator language zh` for Chinese. Run `/orchestrator off` to return to the Planner model.
 
+`/orchestrator cache`, `status` and `usage` show the last recorded cache hit for each selected model on the current branch. If both roles use the same model, the recorded phase separates them. Remaining time is estimated from the request timestamp and reported cache tier. Missing tiers stay unknown. These reports send no model requests.
+
 When you switch to a regular model in the same session, the first request reminds it to continue directly without the handoff tools. Plans and tool results stay in the conversation.
 
 Works independently or alongside [omp-fusion](https://github.com/flyfox141/omp-fusion).

@@ -42,6 +42,7 @@ import {
 import { routeKeys, sessionRoot } from './session.js'
 import { animationInterval, renderStatus } from './status.js'
 import { orchestratorUsage } from './usage.js'
+import { CacheObservation } from './cache.js'
 
 // Entry types keep their historical names so sessions written by omp-fusion-lite restore unchanged.
 const STATE = 'omp-fusion-lite.orchestrator.state'
@@ -716,6 +717,32 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     return spec?.split(':')[0]?.split('/').at(-1) ?? 'off'
   }
 
+  function cacheSummary(ctx: ExtensionContext) {
+    const plan = new CacheObservation(), execute = new CacheObservation()
+    let routed = true
+    let executing = false
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type === 'model_change' && (!entry.role || entry.role === 'default'))
+        routed = entry.model.split(':')[0] === 'orchestrator/auto'
+      if (entry.type === 'model_preset' && entry.roles?.default)
+        routed = entry.roles.default.split(':')[0] === 'orchestrator/auto'
+      if (entry.type === 'reset_boundary') executing = false
+      if (entry.type === 'custom' && entry.customType === STATE)
+        executing = (entry.data as SavedState | undefined)?.phase === 'execute'
+      if (entry.type === 'message') {
+        const message = entry.message
+        if (!routed || message.role !== 'assistant') continue
+        const id = message.provider + '/' + message.model
+        if (id === planner?.id && (id !== executor?.id || !executing)) plan.observe(entry)
+        else if (id === executor?.id) execute.observe(entry)
+      } else {
+        plan.observe(entry)
+        execute.observe(entry)
+      }
+    }
+    return [plan.line('Planner'), execute.line('Executor')].filter(Boolean).join('\n')
+  }
+
   pi.registerCommand('orchestrator', {
     description: bi(
       'Orchestrator：规划者与执行者自动交接。模型、状态与设置',
@@ -733,6 +760,10 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (ctx.agent.kind !== 'main') return
       const action = args.trim()
       sync(ctx, true)
+      const cache = ['status', 'usage', 'cache'].includes(action) ? cacheSummary(ctx) : ''
+      if (action === 'cache')
+        return ctx.ui.notify(cache || bi('当前分支暂无缓存记录', 'No cache observations on this branch.'), 'info')
+      const suffix = cache ? '\n' + cache : ''
       if (!action || action === 'status') {
         const current = ctx.models.current()
         return ctx.ui.notify(
@@ -745,7 +776,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
               (phase === 'execute' ? ' · ' + count + '/' + MAX_EXECUTOR_RESPONSES : ''),
             bi('状态栏', 'Status bar') + ' ' + visibility(ui.statusBar),
             bi('会话费用 /orchestrator usage', 'Session costs: /orchestrator usage'),
-          ].join(' · ') + (!action ? '\n\n' + orchestratorHelp() : ''),
+          ].join(' · ') + (!action ? '\n\n' + orchestratorHelp() : suffix),
           'info',
         )
       }
@@ -777,7 +808,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         if (ids.length) ctx.ui.refreshTranscript(ids)
         return ctx.ui.notify(bi('已切换为中文', 'Language set to English.'), 'info')
       }
-      if (action === 'usage') return ctx.ui.notify(await orchestratorUsage(ctx), 'info')
+      if (action === 'usage') return ctx.ui.notify((await orchestratorUsage(ctx)) + suffix, 'info')
       if (action === 'ui') {
         const versionAtPick = ++pickVersion
         const choice = await ctx.ui.select(

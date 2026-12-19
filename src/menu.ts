@@ -24,6 +24,7 @@ const commands = [
   ['ui', '设置状态栏', 'Footer status bar'],
   ['language', '切换界面语言', 'Interface language'],
   ['usage', '查看本会话费用', 'Session costs'],
+  ['cache', '当前分支规划与执行模型的缓存估计', 'Branch cache estimates for Planner and Executor'],
   ['off', '退出编排器', 'Leave Orchestrator'],
   ['forget', '清除规划与执行角色', 'Clear planner and executor roles'],
 ] as const
