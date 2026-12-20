@@ -1,6 +1,6 @@
 {
   "name": "omp-orchestrator",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Switch between a read-only Planner and an Executor in a single OMP conversation.",
   "repository": "github:flyfox141/omp-orchestrator",
   "keywords": [
