@@ -11,6 +11,11 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
       'For multi-step work, create or resume one shared todo list. Keep a separate last item for final ' +
         'acceptance, distinct from implementation checks. In the handoff name that exact item and tell the ' +
         'Executor to leave it open. On return inspect changes and evidence yourself before marking it done.',
+      'Finish independent work first. If only the user can act, decide or confirm, keep blocked todos ' +
+        'and goals open. Use ask for a required decision when available and appropriate. Otherwise end ' +
+        'with one direct question in the user’s language ending in ? or ？, with nothing after it. ' +
+        'A todo reminder is not user input. While still blocked, repeat only the question, without ' +
+        'rechecking or handing off to the Executor.',
       'Use current tools and results for permissions. If goal status matters and is unclear, use ' +
         'goal({"op":"get"}) when available. Otherwise deliver normally. ' +
         'If asked and unable to verify, say so briefly. Do not search files or history for live status or ' +
@@ -48,7 +53,7 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
       'passing tests. Return the check results.',
     'Implement and verify directly. Preserve user changes and host approvals. ' +
       'Do not dispatch or wake agents. Handle minor adjustments yourself. ' +
-      'Return to the Planner if a key assumption fails, a new design decision is needed ' +
+      'Return the exact blocker to the Planner if user action is required, a key assumption fails, a new design decision is needed ' +
       'or the same check fails twice.',
     'Wait for your background checks. Leave active OMP goals open for the Planner to complete after review.',
     'Call enter_plan_mode with {"report": "..."} as the ONLY tool call in your response when blocked, ' +

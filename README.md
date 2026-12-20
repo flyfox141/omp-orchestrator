@@ -48,7 +48,7 @@ Use `/orchestrator ui` for display options, `/orchestrator usage` for session co
 
 The footer colors match the Planner and Executor in `/orchestrator todo`. This read-only view colors completed tasks by the role that marked them done. Unassigned tasks stay neutral. Scroll with ↑/↓ or j/k and press Esc to return to the native list.
 
-Run `/orchestrator todo auto` once per session to open the view after a run changes the list and settles with an empty editor and no queued messages. `/orchestrator todo manual` restores the default. The setting follows the session when you resume it.
+The view opens automatically by default after a run changes the list and settles with an empty editor and no queued messages. Use `/orchestrator todo manual` to disable automatic opening and `/orchestrator todo auto` to re-enable it. Your choice persists when you resume the session. This setting only controls the view. OMP handles unfinished-task reminders separately.
 
 `/orchestrator cache`, `status` and `usage` show the last recorded cache hit for each selected model on the current branch. If both roles use the same model, the recorded phase separates them. Remaining time is estimated from the request timestamp and reported cache tier. Missing tiers stay unknown. These reports send no model requests.
 

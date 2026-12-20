@@ -110,6 +110,8 @@ it('routes planner, executor and handback to real targets with independent effor
   expect(h.ctx.ui.notify.mock.calls.filter((call: any[]) => call[1] === 'warning')).toHaveLength(0)
   const initial = await h.emit('context', { messages: [{ role: 'user', content: 'hello' }] })
   expect(promptOf(initial)).toContain('Current role: Planner')
+  expect(promptOf(initial)).toContain('one direct question')
+  expect(promptOf(initial)).toContain('A todo reminder is not user input')
   expect(initial.messages[0]).toEqual({ role: 'user', content: 'hello' })
   expect(initial.messages.at(-1)).toMatchObject({
     role: 'developer',
@@ -167,6 +169,7 @@ it('routes planner, executor and handback to real targets with independent effor
   ])
   const executing = await h.emit('context', { messages: [] })
   expect(promptOf(executing)).toContain('Current role: Executor')
+  expect(promptOf(executing)).not.toContain('one direct question')
   expect(promptOf(executing)).toContain('0/30')
 
   h.aiScript.next = { events: [{ type: 'text', text: 'done' }] }
@@ -750,7 +753,7 @@ it('matches role colors after handoff without assigning the auto-advanced review
   expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
 })
 
-it('opens once on a settled change only when opted in, idle and free of drafts', async () => {
+it('opens by default only after a settled change and preserves manual mode on restore', async () => {
   vi.useFakeTimers()
   try {
     const h = await start()
@@ -761,9 +764,9 @@ it('opens once on a settled change only when opted in, idle and free of drafts',
       h.emit('agent_end', { willContinue, messages: [message] })
       await vi.advanceTimersByTimeAsync(200)
     }
-    update()
+    h.emit('todo_reminder', { attempt: 1, maxAttempts: 3 })
     await settle()
-    await h.cmd('orchestrator', 'todo auto')
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
     update()
     await settle(true)
     expect(h.ctx.ui.custom).not.toHaveBeenCalled()
@@ -774,6 +777,7 @@ it('opens once on a settled change only when opted in, idle and free of drafts',
     update()
     await settle()
     h.ctx.ui.getEditorText = () => ''
+    h.entries.push({ type: 'custom', customType: UI, data: { statusBar: false } })
     update()
     h.emit('agent_end', { messages: [message] })
     h.emit('session_branch')
@@ -783,9 +787,15 @@ it('opens once on a settled change only when opted in, idle and free of drafts',
     await settle()
     expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
     await h.cmd('orchestrator', 'todo manual')
+    h.emit('session_switch')
     update()
     await settle()
     expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+    await h.cmd('orchestrator', 'todo auto')
+    h.emit('session_switch')
+    update()
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
   } finally { vi.useRealTimers() }
 })
 

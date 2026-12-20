@@ -94,7 +94,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   // A handoff tool may switch the live route before its author's message ends.
   let turnPhase: Phase | undefined
   let ui: Preferences = { statusBar: true }
-  const todos = todoView(pi, STATE, () => active && !!ui.todoAuto)
+  const todos = todoView(pi, STATE, () => active && ui.todoAuto !== false)
   const allowances = new Map<string, Allowance>()
   const cancelled = new Set<string>()
   const batches = new Map<string, { size: number; handoff: boolean }>()
@@ -621,7 +621,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (entry.type !== 'custom') continue
       if (entry.customType === UI) {
         const data = entry.data as Partial<Preferences> | undefined
-        savedUi = { statusBar: data?.statusBar !== false, todoAuto: data?.todoAuto === true }
+        savedUi = { statusBar: data?.statusBar !== false, todoAuto: data?.todoAuto }
       }
       if (entry.customType === STATE) {
         const data = entry.data as { phase?: unknown; count?: unknown; review?: unknown } | undefined
