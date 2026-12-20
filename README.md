@@ -46,6 +46,10 @@ Role lookup follows `planner → lead → task` and `executor → sidekick → s
 
 Use `/orchestrator ui` for display options, `/orchestrator usage` for session costs and `/orchestrator language zh` for Chinese. Run `/orchestrator off` to return to the Planner model.
 
+The footer colors match the Planner and Executor in `/orchestrator todo`. This read-only view colors completed tasks by the role that marked them done. Unassigned tasks stay neutral. Scroll with ↑/↓ or j/k and press Esc to return to the native list.
+
+Run `/orchestrator todo auto` once per session to open the view after a run changes the list and settles with an empty editor and no queued messages. `/orchestrator todo manual` restores the default. The setting follows the session when you resume it.
+
 `/orchestrator cache`, `status` and `usage` show the last recorded cache hit for each selected model on the current branch. If both roles use the same model, the recorded phase separates them. Remaining time is estimated from the request timestamp and reported cache tier. Missing tiers stay unknown. These reports send no model requests.
 
 When you switch to a regular model in the same session, the first request reminds it to continue directly without the handoff tools. Plans and tool results stay in the conversation.

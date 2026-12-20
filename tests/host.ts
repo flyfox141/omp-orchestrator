@@ -186,13 +186,23 @@ export function host() {
       getArtifactsDir: () => null,
     },
     getAsyncJobSnapshot: () => ({ running }),
+    isIdle: () => true,
+    hasPendingMessages: () => false,
     ui: {
       notify: vi.fn(),
       confirm: vi.fn(async () => true),
       select: vi.fn(
         async (_title: string, _options: unknown[]): Promise<string | undefined> => 'magpie/worker',
       ),
-      theme: { symbols: { spinnerFrames: ['󱑖', '󱑋', '󱑌', '󱑍'], activityFrames: ['⠋', '⠙', '⠹'] } },
+      theme: {
+        symbols: { spinnerFrames: ['󱑖', '󱑋', '󱑌', '󱑍'], activityFrames: ['⠋', '⠙', '⠹'] },
+        hex: (key: string) => key === 'accent' ? '#0000ff' : key === 'syntaxNumber' ? '#ff9900' : '#666666',
+        fg: (key: string, text: string) => `<${key}>${text}</${key}>`,
+        bold: (text: string) => text,
+        strikethrough: (text: string) => text,
+      },
+      getEditorText: () => '',
+      custom: vi.fn(),
       setStatus: vi.fn(),
       setWidget: vi.fn(),
       refreshTranscript: vi.fn((ids: string[]) =>

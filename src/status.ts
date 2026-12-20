@@ -1,4 +1,29 @@
-import { settings } from '@oh-my-pi/pi-coding-agent'
+import { settings, type ExtensionContext } from '@oh-my-pi/pi-coding-agent'
+
+type Theme = ExtensionContext['ui']['theme']
+const alternatives = ['syntaxNumber', 'syntaxKeyword', 'syntaxType', 'syntaxString', 'customMessageLabel'] as const
+const colors = new WeakMap<Theme, typeof alternatives[number]>()
+
+// Choose a contrasting theme color once per theme, outside the spinner's hot path.
+export function executorColor(theme: Theme) {
+  const cached = colors.get(theme)
+  if (cached) return cached
+  const lead = parseInt(theme.hex('accent').slice(-6), 16)
+  let best: typeof alternatives[number] = 'syntaxNumber'
+  let distance = -1
+  for (const key of alternatives) {
+    const hex = theme.hex(key)
+    if (hex === theme.hex('dim') || hex === theme.hex('success')) continue
+    const value = parseInt(hex.slice(-6), 16)
+    const score = [0, 8, 16].reduce((sum, n) => sum + (((lead >> n) & 255) - ((value >> n) & 255)) ** 2, 0)
+    if (score > distance) {
+      distance = score
+      best = key
+    }
+  }
+  colors.set(theme, best)
+  return best
+}
 export interface RoleRun {
   running?: boolean
   since?: number
@@ -9,10 +34,6 @@ export interface StatusView {
   spinner: string
   now: number
 }
-const BOLD = '\x1b[1m',
-  DIM = '\x1b[2m',
-  GREEN = '\x1b[32m',
-  RESET = '\x1b[0m'
 // OMP exports the merged settings reader, but not its two TUI setting handles.
 export function animationInterval() {
   const raw = (key: string) =>
@@ -30,14 +51,14 @@ function elapsed(since: number, now: number) {
     ? seconds + 's'
     : Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'
 }
-export function renderStatus(view: StatusView) {
+export function renderStatus(view: StatusView, theme: Theme) {
   function model(role: 'planner' | 'executor') {
-    const name = view.models[role].split('/').at(-1)
+    const name = view.models[role].slice(view.models[role].lastIndexOf('/') + 1)
     const run = view.roles[role]
-    if (!run?.running) return DIM + name + RESET
-    const frame = view.spinner
-    const time = run.since === undefined ? '' : ' ' + DIM + '· ' + elapsed(run.since, view.now) + RESET
-    return GREEN + BOLD + frame + RESET + ' ' + GREEN + BOLD + name + RESET + time
+    const color = role === 'planner' ? 'accent' : executorColor(theme)
+    if (!run?.running) return theme.fg(color, name)
+    const time = run.since === undefined ? '' : theme.fg('dim', ' · ' + elapsed(run.since, view.now))
+    return theme.bold(theme.fg(color, view.spinner + ' ' + name)) + time
   }
   return [model('planner'), model('executor')].join(' · ')
 }

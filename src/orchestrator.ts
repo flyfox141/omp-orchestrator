@@ -43,6 +43,7 @@ import { routeKeys, sessionRoot } from './session.js'
 import { animationInterval, renderStatus } from './status.js'
 import { orchestratorUsage } from './usage.js'
 import { CacheObservation } from './cache.js'
+import { todoView } from './todo.js'
 
 // Entry types keep their historical names so sessions written by omp-fusion-lite restore unchanged.
 const STATE = 'omp-fusion-lite.orchestrator.state'
@@ -59,6 +60,7 @@ interface Allowance {
 }
 interface Preferences {
   statusBar: boolean
+  todoAuto?: boolean
 }
 
 // The model picker needs the pair even while another mode owns the conversation.
@@ -92,6 +94,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   // A handoff tool may switch the live route before its author's message ends.
   let turnPhase: Phase | undefined
   let ui: Preferences = { statusBar: true }
+  const todos = todoView(pi, STATE, () => active && !!ui.todoAuto)
   const allowances = new Map<string, Allowance>()
   const cancelled = new Set<string>()
   const batches = new Map<string, { size: number; handoff: boolean }>()
@@ -229,7 +232,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         },
         spinner,
         now,
-      }) +
+      }, ctx.ui.theme) +
       ' · ' +
       phaseLabel
     if (text !== footerText) ctx.ui.setStatus('orchestrator', text)
@@ -273,6 +276,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         cancelPending()
         pickVersion++
         active = false
+        todos.reset()
         phase = 'plan'
         count = 0
         review = false
@@ -607,7 +611,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     batches.clear()
     runningSince = undefined
     countedTurn = false
-    let savedUi: { statusBar?: boolean } | undefined
+    todos.reset()
+    let savedUi: Preferences | undefined
     let savedState: SavedState | undefined
     for (const entry of ctx.sessionManager.getBranch()) {
       // A native /clear keeps the journal and marks the reset: phase state recorded before the
@@ -615,8 +620,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (entry.type === 'reset_boundary') savedState = undefined
       if (entry.type !== 'custom') continue
       if (entry.customType === UI) {
-        const data = entry.data as { statusBar?: unknown } | undefined
-        savedUi = { statusBar: data?.statusBar !== false }
+        const data = entry.data as Partial<Preferences> | undefined
+        savedUi = { statusBar: data?.statusBar !== false, todoAuto: data?.todoAuto === true }
       }
       if (entry.customType === STATE) {
         const data = entry.data as { phase?: unknown; count?: unknown; review?: unknown } | undefined
@@ -634,7 +639,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
           }
       }
     }
-    ui = { statusBar: savedUi?.statusBar !== false }
+    ui = savedUi ?? { statusBar: true }
     if (isOrchestrator(ctx.models.current()) && savedState) {
       phase = savedState.phase
       count = savedState.count
@@ -658,6 +663,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   pi.on('session_tree', restore)
   pi.on('session_clear', (_, ctx) => {
     if (ctx.agent.kind !== 'main') return
+    todos.reset()
     lastRequestOrchestrated = false
     version++
     pickVersion++
@@ -671,6 +677,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     sync(ctx, true)
   })
   pi.on('session_shutdown', (_, ctx) => {
+    todos.reset()
     version++
     pickVersion++
     cancelPending()
@@ -760,6 +767,16 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (ctx.agent.kind !== 'main') return
       const action = args.trim()
       sync(ctx, true)
+      if (action === 'todo' || action.startsWith('todo ')) {
+        if (!active || ctx.mode !== 'tui') return ctx.ui.notify('/model orchestrator/auto', 'warning')
+        if (action === 'todo') return todos.show(ctx)
+        const mode = action.slice(5).trim()
+        if (mode !== 'auto' && mode !== 'manual') return ctx.ui.notify('/orchestrator todo [auto | manual]', 'warning')
+        todos.reset()
+        ui = { ...ui, todoAuto: mode === 'auto' }
+        pi.appendEntry(UI, ui)
+        return ctx.ui.notify('TODO · ' + mode, 'info')
+      }
       const cache = ['status', 'usage', 'cache'].includes(action) ? cacheSummary(ctx) : ''
       if (action === 'cache')
         return ctx.ui.notify(cache || bi('当前分支暂无缓存记录', 'No cache observations on this branch.'), 'info')
@@ -820,7 +837,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         )
         if (!choice || versionAtPick !== pickVersion) return
         if (choice !== 'on' && choice !== 'off') return ctx.ui.notify('/orchestrator ui', 'warning')
-        ui = { statusBar: choice === 'on' }
+        ui = { ...ui, statusBar: choice === 'on' }
         pi.appendEntry(UI, ui)
         refreshFooter(ctx)
         return ctx.ui.notify(bi('状态栏', 'Status bar: ') + visibility(ui.statusBar), 'info')

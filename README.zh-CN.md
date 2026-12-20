@@ -46,6 +46,10 @@ Planner 可以派发 `scout`、`reviewer` 和 `security-reviewer`。插件将这
 
 用 `/orchestrator ui` 调整显示， `/orchestrator usage` 查看费用， `/orchestrator language zh` 切换到中文。用 `/orchestrator off` 返回 Planner 模型。
 
+状态栏中的规划与执行模型和 `/orchestrator todo` 只读视图使用相同的主题色。已完成任务按标记完成的角色着色，归属不明的任务保持灰色。用 ↑/↓ 或 j/k 滚动，按 Esc 返回原生列表。
+
+在会话中运行一次 `/orchestrator todo auto`，本轮更新任务且工作结束后会自动打开视图。输入框有草稿或消息排队时会跳过。恢复会话后仍保留此设置。用 `/orchestrator todo manual` 恢复默认的手动查看方式。
+
 `/orchestrator cache`、`status` 和 `usage` 显示当前分支中所选模型上次的缓存命中率。两个角色共用模型时，按记录的阶段区分。剩余时间根据请求时间和返回的缓存档位估算，缺少档位时显示未知。查看统计不会发送模型请求。
 
 在同一会话中切换到普通模型后，首个请求会提醒模型直接继续任务，停止使用交接工具。历史计划和工具结果依然保留。

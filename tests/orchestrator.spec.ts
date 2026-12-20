@@ -713,6 +713,82 @@ it('cancels pending handoffs across session transitions and new response batches
   await expect(callTool(h, 'exit_plan_mode', 'stale-2', { plan: 'p' })).rejects.toThrow('cancelled')
 })
 
+function todoResult(done: string[], op = 'done') {
+  const tasks = ['Design', 'Build', 'Review'].map(content => ({
+    content, status: done.includes(content) ? 'completed' : 'in_progress',
+  }))
+  return { role: 'toolResult', toolName: 'todo', isError: false, details: {
+    op, phases: [{ name: 'Work', tasks }], completedTasks: done.slice(-1).map(content => ({ phase: 'Work', content })),
+  } }
+}
+
+it('matches role colors after handoff without assigning the auto-advanced review', async () => {
+  const h = await start()
+  const footer = h.ctx.ui.setStatus.mock.calls.at(-1)?.[1]
+  expect(footer).toContain('<accent>lead')
+  expect(footer).toContain('<syntaxNumber>worker')
+  h.entries.push({ type: 'message', message: todoResult(['Design']) },
+    { type: 'custom', customType: STATE, data: { phase: 'execute', count: 0 } },
+    { type: 'message', message: todoResult(['Design', 'Build']) },
+    { type: 'message', message: { ...todoResult(['Review']), isError: true } })
+  await h.cmd('orchestrator', 'todo')
+  const close = vi.fn()
+  const factory = h.ctx.ui.custom.mock.calls[0][0]
+  const view = factory({ size: () => ({ rows: 12 }) }, h.ctx.ui.theme, {}, close)
+  const rows = view.render(80).join('\n')
+  expect(rows).toContain('<accent>Design')
+  expect(rows).toContain('<syntaxNumber>Build')
+  expect(rows).toContain('<dim>Review')
+  view.handleInput('\x1b')
+  expect(close).toHaveBeenCalled()
+  h.entries.push({ type: 'reset_boundary' })
+  await h.cmd('orchestrator', 'todo')
+  const restored = h.ctx.ui.custom.mock.calls[1][0]({ size: () => ({ rows: 12 }) }, h.ctx.ui.theme, {}, close)
+  expect(restored.render(80)).toEqual(view.render(80))
+  h.entries.push({ type: 'custom', customType: 'user_todo_edit', data: { phases: [] } })
+  await h.cmd('orchestrator', 'todo')
+  expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+})
+
+it('opens once on a settled change only when opted in, idle and free of drafts', async () => {
+  vi.useFakeTimers()
+  try {
+    const h = await start()
+    const message = todoResult(['Design'])
+    h.entries.push({ type: 'message', message })
+    const update = () => h.emit('tool_result', message)
+    const settle = async (willContinue = false) => {
+      h.emit('agent_end', { willContinue, messages: [message] })
+      await vi.advanceTimersByTimeAsync(200)
+    }
+    update()
+    await settle()
+    await h.cmd('orchestrator', 'todo auto')
+    update()
+    await settle(true)
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
+    await settle()
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    h.ctx.ui.getEditorText = () => 'draft'
+    update()
+    await settle()
+    h.ctx.ui.getEditorText = () => ''
+    update()
+    h.emit('agent_end', { messages: [message] })
+    h.emit('session_branch')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    update()
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+    await h.cmd('orchestrator', 'todo manual')
+    update()
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
 it('shows bilingual status, transcript records and footer preferences', async () => {
   const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
   await h.cmd('orchestrator', 'status')
