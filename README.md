@@ -40,17 +40,19 @@ By default the full plan goes only in `exit_plan_mode(plan)`. Expand the handoff
 
 Each new request starts with the Planner. It can answer directly or call `exit_plan_mode` with a plan. The Executor calls `enter_plan_mode` to return a report or ask for a decision. After 30 completed Executor responses, control returns to the Planner for review. This counts model responses, not tool calls.
 
+Follow-up and status requests reuse existing evidence and plans; the Planner does not hand off just to restate progress. Changed requirements carry the relevant approved plan plus the delta and checks. New goals are handled separately.
+
 The Planner can use OMP's `scout`, `reviewer` and `security-reviewer` for read-only work. The plugin restricts these helpers to inspection and reporting, including blocking shell commands. The Executor cannot dispatch OMP subagents. These rules apply to OMP tools. The Executor can still run commands with your normal OMP permissions.
 
 Role lookup follows `planner → lead → task` and `executor → sidekick → smol`. Use `/orchestrator planner` or `/orchestrator executor` to change one role.
 
 Use `/orchestrator ui` for display options, `/orchestrator usage` for session costs and `/orchestrator language zh` for Chinese. Run `/orchestrator off` to return to the Planner model.
 
-The footer colors match the Planner and Executor in `/orchestrator todo`. This read-only view colors completed tasks by the role that marked them done. Unassigned tasks stay neutral. Scroll with ↑/↓ or j/k and press Esc to return to the native list.
+The footer colors match the Planner and Executor in `/orchestrator todo`. This read-only view colors completed tasks by the role that marked them done. Unassigned tasks stay neutral. Scroll with ↑/↓ or j/k and press q, Esc or Enter (raw or Kitty-encoded keys) to close the fullscreen view and return to the native list.
 
-The view opens automatically by default after a run changes the list and settles with an empty editor and no queued messages. Use `/orchestrator todo manual` to disable automatic opening and `/orchestrator todo auto` to re-enable it. Your choice persists when you resume the session. This setting only controls the view. OMP handles unfinished-task reminders separately.
+The view opens automatically by default only after a run changes the list, settles with an empty editor and no queued messages, at least one task is completed, and the final assistant reply is not a direct question ending in ? or ？ (ignoring trailing formatting and whitespace). It stays closed for a planning-only list with zero completed tasks or while a question is waiting for your answer. Manual `/orchestrator todo` always opens it. Use `/orchestrator todo manual` to disable automatic opening and `/orchestrator todo auto` to re-enable it. Your choice persists when you resume the session. This setting only controls the view. OMP handles unfinished-task reminders separately.
 
-`/orchestrator cache`, `status` and `usage` show the last recorded cache hit for each selected model on the current branch. If both roles use the same model, the recorded phase separates them. Remaining time is estimated from the request timestamp and reported cache tier. Missing tiers stay unknown. These reports send no model requests.
+`/orchestrator cache`, `status` and `usage` show the last recorded cache hit for each selected model on the current branch. If both roles use the same model, the recorded phase separates them. Remaining time is estimated from the request timestamp and reported cache tier. Missing tiers stay unknown. These reports send no model requests. `status` and `usage` also show current-branch counts of successful `exit_plan_mode` and `enter_plan_mode` tool receipts and 30-response automatic reviews. `/orchestrator cache` output is unchanged.
 
 When you switch to a regular model in the same session, the first request reminds it to continue directly without the handoff tools. Plans and tool results stay in the conversation.
 

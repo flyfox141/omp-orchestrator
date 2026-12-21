@@ -40,17 +40,19 @@ omp
 
 新请求从 Planner 开始。它可以直接回答，也可以通过 `exit_plan_mode` 提交计划。Executor 完成任务或需要决策时，用 `enter_plan_mode` 交回报告。连续完成 30 次模型响应后，会自动交还 Planner 审查。一次响应可以包含多个工具调用。
 
+后续请求和状态询问复用已有证据与计划，Planner 不会仅为复述进度而交接。需求变化时附带相关已批准计划以及增量和检查；新目标单独处理。
+
 Planner 可以派发 `scout`、`reviewer` 和 `security-reviewer`。插件将这些助手限制为只读调查和汇报，禁止执行 Shell 命令。Executor 不能派发 OMP 子代理。这些限制作用于 OMP 工具，Executor 仍可按宿主权限运行命令。
 
 模型角色依次回退到 `planner → lead → task` 和 `executor → sidekick → smol`。用 `/orchestrator planner` 或 `/orchestrator executor` 单独更换一个模型。
 
 用 `/orchestrator ui` 调整显示， `/orchestrator usage` 查看费用， `/orchestrator language zh` 切换到中文。用 `/orchestrator off` 返回 Planner 模型。
 
-状态栏中的规划与执行模型和 `/orchestrator todo` 只读视图使用相同的主题色。已完成任务按标记完成的角色着色，归属不明的任务保持灰色。用 ↑/↓ 或 j/k 滚动，按 Esc 返回原生列表。
+状态栏中的规划与执行模型和 `/orchestrator todo` 只读视图使用相同的主题色。已完成任务按标记完成的角色着色，归属不明的任务保持灰色。用 ↑/↓ 或 j/k 滚动，按 q、Esc 或 Enter（原生或 Kitty 编码按键）关闭全屏视图并返回原生列表。
 
-默认开启自动显示。本轮更新任务且工作结束后会自动打开视图，输入框有草稿或消息排队时会跳过。用 `/orchestrator todo manual` 关闭自动显示，`/orchestrator todo auto` 重新开启。恢复会话后仍保留你的选择。此设置只控制视图，未完成任务提醒由 OMP 单独管理。
+默认开启自动显示，但仅在本轮更新任务、工作结束、输入框为空且无排队消息、至少有一个已完成任务，并且最终助手回复不是以 ? 或 ？ 结尾的直接提问（忽略末尾格式和空白）时打开。仅有规划、没有已完成任务，或正在等待你回答问题时会保持关闭。手动 `/orchestrator todo` 始终可以打开。用 `/orchestrator todo manual` 关闭自动显示，`/orchestrator todo auto` 重新开启。恢复会话后仍保留你的选择。此设置只控制视图，未完成任务提醒由 OMP 单独管理。
 
-`/orchestrator cache`、`status` 和 `usage` 显示当前分支中所选模型上次的缓存命中率。两个角色共用模型时，按记录的阶段区分。剩余时间根据请求时间和返回的缓存档位估算，缺少档位时显示未知。查看统计不会发送模型请求。
+`/orchestrator cache`、`status` 和 `usage` 显示当前分支中所选模型上次的缓存命中率。两个角色共用模型时，按记录的阶段区分。剩余时间根据请求时间和返回的缓存档位估算，缺少档位时显示未知。查看统计不会发送模型请求。`status` 和 `usage` 还会显示当前分支中成功的 `exit_plan_mode`、`enter_plan_mode` 工具回执以及 30 次响应自动审查的次数。`/orchestrator cache` 输出保持不变。
 
 在同一会话中切换到普通模型后，首个请求会提醒模型直接继续任务，停止使用交接工具。历史计划和工具结果依然保留。
 

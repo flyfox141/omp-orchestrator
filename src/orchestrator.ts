@@ -728,16 +728,27 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
     const plan = new CacheObservation(), execute = new CacheObservation()
     let routed = true
     let executing = false
+    const handoffs = { exit: 0, enter: 0, review: 0 }
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type === 'model_change' && (!entry.role || entry.role === 'default'))
         routed = entry.model.split(':')[0] === 'orchestrator/auto'
       if (entry.type === 'model_preset' && entry.roles?.default)
         routed = entry.roles.default.split(':')[0] === 'orchestrator/auto'
-      if (entry.type === 'reset_boundary') executing = false
-      if (entry.type === 'custom' && entry.customType === STATE)
-        executing = (entry.data as SavedState | undefined)?.phase === 'execute'
+      if (entry.type === 'reset_boundary') {
+        executing = false
+        handoffs.exit = handoffs.enter = handoffs.review = 0
+      }
+      if (entry.type === 'custom' && entry.customType === STATE) {
+        const data = entry.data as SavedState | undefined
+        executing = data?.phase === 'execute'
+        if (routed && data?.review === true) handoffs.review++
+      }
       if (entry.type === 'message') {
         const message = entry.message
+        if (routed && message.role === 'toolResult' && !message.isError) {
+          if (message.toolName === EXIT) handoffs.exit++
+          else if (message.toolName === ENTER) handoffs.enter++
+        }
         if (!routed || message.role !== 'assistant') continue
         const id = message.provider + '/' + message.model
         if (id === planner?.id && (id !== executor?.id || !executing)) plan.observe(entry)
@@ -747,7 +758,18 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         execute.observe(entry)
       }
     }
-    return [plan.line('Planner'), execute.line('Executor')].filter(Boolean).join('\n')
+    return {
+      cache: [plan.line('Planner'), execute.line('Executor')].filter(Boolean).join('\n'),
+      handoff:
+        bi('交接统计：', 'Handoff counts: ') +
+        'exit_plan_mode ' +
+        handoffs.exit +
+        ' · enter_plan_mode ' +
+        handoffs.enter +
+        ' · ' +
+        bi('自动审查 ', 'automatic review ') +
+        handoffs.review,
+    }
   }
 
   pi.registerCommand('orchestrator', {
@@ -777,10 +799,10 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         pi.appendEntry(UI, ui)
         return ctx.ui.notify('TODO · ' + mode, 'info')
       }
-      const cache = ['status', 'usage', 'cache'].includes(action) ? cacheSummary(ctx) : ''
+      const summary = ['status', 'usage', 'cache'].includes(action) ? cacheSummary(ctx) : undefined
       if (action === 'cache')
-        return ctx.ui.notify(cache || bi('当前分支暂无缓存记录', 'No cache observations on this branch.'), 'info')
-      const suffix = cache ? '\n' + cache : ''
+        return ctx.ui.notify(summary?.cache || bi('当前分支暂无缓存记录', 'No cache observations on this branch.'), 'info')
+      const suffix = summary ? '\n' + [summary.cache, summary.handoff].filter(Boolean).join('\n') : ''
       if (!action || action === 'status') {
         const current = ctx.models.current()
         return ctx.ui.notify(

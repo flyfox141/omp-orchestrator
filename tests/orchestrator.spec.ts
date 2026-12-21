@@ -112,6 +112,9 @@ it('routes planner, executor and handback to real targets with independent effor
   expect(promptOf(initial)).toContain('Current role: Planner')
   expect(promptOf(initial)).toContain('one direct question')
   expect(promptOf(initial)).toContain('A todo reminder is not user input')
+  expect(promptOf(initial)).toContain('reuse existing evidence and plans')
+  expect(promptOf(initial)).toContain('delta')
+  expect(promptOf(initial)).toContain('handle a new goal separately')
   expect(initial.messages[0]).toEqual({ role: 'user', content: 'hello' })
   expect(initial.messages.at(-1)).toMatchObject({
     role: 'developer',
@@ -171,6 +174,7 @@ it('routes planner, executor and handback to real targets with independent effor
   expect(promptOf(executing)).toContain('Current role: Executor')
   expect(promptOf(executing)).not.toContain('one direct question')
   expect(promptOf(executing)).toContain('0/30')
+  expect(promptOf(executing)).toContain('do not hand back only to announce progress')
 
   h.aiScript.next = { events: [{ type: 'text', text: 'done' }] }
   await collect(h, {}, { messages: [], tools: contextTools })
@@ -797,6 +801,201 @@ it('opens by default only after a settled change and preserves manual mode on re
     await settle()
     expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
   } finally { vi.useRealTimers() }
+})
+
+it('opens automatically only after a completed task and outside a direct question', async () => {
+  vi.useFakeTimers()
+  try {
+    const h = await start()
+    const update = (statuses: string[]) => {
+      const message = {
+        role: 'toolResult',
+        toolName: 'todo',
+        isError: false,
+        details: {
+          op: 'done',
+          phases: [{ name: 'Work', tasks: statuses.map((status, index) => ({ content: 'Task ' + index, status })) }],
+          completedTasks: [],
+        },
+      }
+      h.entries.push({ type: 'message', message })
+      h.emit('tool_result', message)
+    }
+    const settle = async (messages?: unknown[]) => {
+      h.emit('agent_end', {
+        messages: messages ?? [{ role: 'assistant', content: [{ type: 'text', text: 'Ready.' }] }],
+      })
+      await vi.advanceTimersByTimeAsync(200)
+    }
+    update(['in_progress', 'pending'])
+    await settle()
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
+    update(['completed', 'pending'])
+    await settle([{ role: 'assistant', content: [{ type: 'text', text: 'Proceed?  ' }] }])
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
+    update(['completed', 'in_progress'])
+    await settle([{ role: 'assistant', content: [{ type: 'text', text: '**Proceed?**' }] }])
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
+    update(['completed', 'in_progress'])
+    await settle([{ role: 'assistant', content: [{ type: 'text', text: '继续吗？\n' }] }])
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
+    update(['completed', 'in_progress'])
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    update(['pending', 'pending'])
+    await settle([])
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    await h.cmd('orchestrator', 'todo')
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('closes the TODO view on raw and Kitty keys, ignoring releases, and shows q in hints', async () => {
+  const h = await start()
+  const message = {
+    role: 'toolResult',
+    toolName: 'todo',
+    isError: false,
+    details: {
+      op: 'done',
+      phases: [
+        {
+          name: 'Work',
+          tasks: Array.from({ length: 20 }, (_, index) => ({
+            content: 'Task ' + index,
+            status: 'pending',
+          })),
+        },
+      ],
+    },
+  }
+  h.entries.push({ type: 'message', message })
+  await h.cmd('orchestrator', 'todo')
+  const factory = h.ctx.ui.custom.mock.calls.at(-1)?.[0]
+  expect(factory).toBeDefined()
+  const open = (keybindings: object = {}) => {
+    const close = vi.fn()
+    const view = factory(
+      { size: () => ({ rows: 12 }), requestRender: vi.fn() },
+      h.ctx.ui.theme,
+      keybindings,
+      close,
+    )
+    return { view, close }
+  }
+  for (const key of [
+    '\x1b[27u',
+    '\x1b[27;1u',
+    '\x1b[27;1:1u',
+    '\x1b[27;1:2u',
+    '\x1b',
+    'q',
+    '\r',
+    '\n',
+    '\x1b[113u',
+    '\x1b[13u',
+  ]) {
+    const { view, close } = open()
+    view.handleInput(key)
+    expect(close, JSON.stringify(key)).toHaveBeenCalledTimes(1)
+  }
+  for (const key of ['\x1b[27;1:3u', '\x1b[113;1:3u', '\x1b[13;1:3u']) {
+    const { view, close } = open()
+    view.handleInput(key)
+    expect(close, JSON.stringify(key)).not.toHaveBeenCalled()
+  }
+  const before = open().view.render(80).join('\n')
+  expect(before).toContain('q/Esc/Enter Close')
+  expect(before).not.toContain('滚动')
+  const moved = open()
+  moved.view.handleInput('\x1b[B')
+  expect(moved.view.render(80).join('\n')).not.toBe(before)
+  moved.view.handleInput('\x1b[A')
+  expect(moved.view.render(80).join('\n')).toBe(before)
+  const encoded = open()
+  encoded.view.handleInput('\x1b[1;1:2B')
+  expect(encoded.view.render(80).join('\n')).not.toBe(before)
+  encoded.view.handleInput('\x1b[1;1A')
+  expect(encoded.view.render(80).join('\n')).toBe(before)
+  const released = open()
+  released.view.handleInput('\x1b[1;1:3B')
+  expect(released.view.render(80).join('\n')).toBe(before)
+  const letters = open()
+  letters.view.handleInput('j')
+  expect(letters.view.render(80).join('\n')).not.toBe(before)
+  letters.view.handleInput('k')
+  expect(letters.view.render(80).join('\n')).toBe(before)
+  await h.cmd('orchestrator', 'language zh')
+  await h.cmd('orchestrator', 'todo')
+  const zhFactory = h.ctx.ui.custom.mock.calls.at(-1)?.[0]
+  const zhView = zhFactory(
+    { size: () => ({ rows: 12 }), requestRender: vi.fn() },
+    h.ctx.ui.theme,
+    {},
+    vi.fn(),
+  )
+  expect(zhView.render(80).join('\n')).toContain('q/Esc/Enter 关闭')
+})
+
+it('shows current-branch handoff counts in status and usage without changing cache output', async () => {
+  const h = await start()
+  const result = (toolName: string, isError = false) => ({
+    type: 'message',
+    message: { role: 'toolResult', toolName, isError, content: [] },
+  })
+  h.entries.push(
+    result('exit_plan_mode'),
+    result('enter_plan_mode'),
+    { type: 'custom', customType: STATE, data: { phase: 'plan', count: 0, review: true } },
+    result('exit_plan_mode', true),
+    result('enter_plan_mode', true),
+    // A reset/new request records a plan state without a handoff result.
+    { type: 'custom', customType: STATE, data: { phase: 'plan', count: 0 } },
+    { type: 'custom', customType: STATE, data: { phase: 'execute', count: 2 } },
+  )
+  await h.cmd('orchestrator', 'status')
+  const status = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(status).toContain(
+    'Handoff counts: exit_plan_mode 1 · enter_plan_mode 1 · automatic review 1',
+  )
+  expect(status).not.toMatch(/\p{Script=Han}/u)
+  await h.cmd('orchestrator', 'usage')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain(
+    'Handoff counts: exit_plan_mode 1 · enter_plan_mode 1 · automatic review 1',
+  )
+  await h.cmd('orchestrator', 'cache')
+  const cache = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(cache).toBe('No cache observations on this branch.')
+  expect(cache).not.toContain('Handoff counts')
+
+  await h.cmd('orchestrator', 'language zh')
+  await h.cmd('orchestrator', 'status')
+  const zh = h.ctx.ui.notify.mock.calls.at(-1)?.[0] as string
+  expect(zh).toContain('交接统计：exit_plan_mode 1 · enter_plan_mode 1 · 自动审查 1')
+
+  h.entries.push({ type: 'reset_boundary' })
+  await h.cmd('orchestrator', 'status')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain(
+    '交接统计：exit_plan_mode 0 · enter_plan_mode 0 · 自动审查 0',
+  )
+  // Failed/duplicate calls and ordinary-mode history do not count.
+  h.entries.push(
+    { type: 'model_change', model: 'magpie/lead' },
+    result('exit_plan_mode'),
+    result('enter_plan_mode', true),
+    { type: 'custom', customType: STATE, data: { phase: 'plan', count: 0, review: true } },
+  )
+  await h.cmd('orchestrator', 'status')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain(
+    '交接统计：exit_plan_mode 0 · enter_plan_mode 0 · 自动审查 0',
+  )
+  h.entries.push({ type: 'model_change', model: 'orchestrator/auto' }, result('enter_plan_mode'))
+  await h.cmd('orchestrator', 'status')
+  expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain(
+    '交接统计：exit_plan_mode 0 · enter_plan_mode 1 · 自动审查 0',
+  )
 })
 
 it('shows bilingual status, transcript records and footer preferences', async () => {

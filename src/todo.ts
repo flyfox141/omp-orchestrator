@@ -10,8 +10,44 @@ type Snapshot = {
   op?: string
   completedTasks?: { phase: string; content: string }[]
 }
+type KeyPress = { id: string; kind: 'press' | 'repeat' | 'release' }
 const key = (stage: string, content: string) => JSON.stringify([stage, content])
 const clean = (text: string) => stripVTControlCharacters(text).replace(/\p{Cc}/gu, ' ')
+
+function decodeKey(data: string): KeyPress | undefined {
+  if (data === '\x1b') return { id: 'escape', kind: 'press' }
+  if (data === '\r' || data === '\n') return { id: 'enter', kind: 'press' }
+  if (data === 'q' || data === 'j' || data === 'k') return { id: data, kind: 'press' }
+  const csiU = /^\x1b\[(\d+)(?::[0-9:]*)?(?:;(\d+)?(?::(\d+))?)?(?:;[0-9:]*)?u$/.exec(data)
+  if (csiU) {
+    if (Number(csiU[2] ?? 1) !== 1) return undefined
+    const event = Number(csiU[3] ?? 1)
+    if (event !== 1 && event !== 2 && event !== 3) return undefined
+    const cp = Number(csiU[1])
+    const id =
+      cp === 27
+        ? 'escape'
+        : cp === 13 || cp === 10
+          ? 'enter'
+          : cp === 113
+            ? 'q'
+            : cp === 106
+              ? 'j'
+              : cp === 107
+                ? 'k'
+                : undefined
+    if (!id) return undefined
+    return { id, kind: event === 3 ? 'release' : event === 2 ? 'repeat' : 'press' }
+  }
+  const arrow = /^\x1b\[(?:1)?(?:;(\d+)?(?::(\d+))?)?([AB])$/.exec(data)
+  if (!arrow || Number(arrow[1] ?? 1) !== 1) return undefined
+  const event = Number(arrow[2] ?? 1)
+  if (event !== 1 && event !== 2 && event !== 3) return undefined
+  return {
+    id: arrow[3] === 'A' ? 'up' : 'down',
+    kind: event === 3 ? 'release' : event === 2 ? 'repeat' : 'press',
+  }
+}
 
 // Only explicit completion transitions identify a role. OMP advances the next task automatically.
 function history(ctx: ExtensionContext, state: string) {
@@ -57,7 +93,7 @@ export function todoView(pi: ExtensionAPI, state: string, enabled: () => boolean
     overlay?.abort()
     overlay = undefined
   }
-  async function show(ctx: ExtensionContext, automatic = false) {
+  async function show(ctx: ExtensionContext, automatic = false, question = false) {
     if (overlay) return
     cancelTimer?.()
     changed = false
@@ -66,9 +102,14 @@ export function todoView(pi: ExtensionAPI, state: string, enabled: () => boolean
       if (!automatic) ctx.ui.notify(bi('当前分支暂无任务', 'No tasks on this branch.'), 'info')
       return
     }
+    if (
+      automatic &&
+      (!phases.some((phase) => phase.tasks.some((task) => task.status === 'completed')) || question)
+    )
+      return
     const controller = overlay = new AbortController()
     try {
-      await ctx.ui.custom<void>((ui, theme, _, done) => {
+      await ctx.ui.custom<void>((ui, theme, _keybindings, done) => {
         const other = executorColor(theme)
         const title = theme.bold('TODO') + '   ' + theme.fg('accent', '● Planner') + '   ' + theme.fg(other, '● Executor')
         const rows: string[] = []
@@ -90,12 +131,18 @@ export function todoView(pi: ExtensionAPI, state: string, enabled: () => boolean
           render() {
             const page = Math.max(1, ui.size().rows - 2)
             offset = Math.max(0, Math.min(offset, rows.length - page))
-            return [title, ...rows.slice(offset, offset + page), theme.fg('dim', bi('↑↓ 滚动 · Esc 返回', '↑↓ Scroll · Esc Close'))]
+            return [
+              title,
+              ...rows.slice(offset, offset + page),
+              theme.fg('dim', bi('↑↓/j/k 滚动 · q/Esc/Enter 关闭', '↑↓/j/k Scroll · q/Esc/Enter Close')),
+            ]
           },
           handleInput(data) {
-            if (['\x1b', 'q', '\r'].includes(data)) return done()
-            if (data === '\x1b[A' || data === 'k') offset--
-            else if (data === '\x1b[B' || data === 'j') offset++
+            const key = decodeKey(data)
+            if (!key || key.kind === 'release') return
+            if (key.id === 'q' || key.id === 'escape' || key.id === 'enter') return done()
+            if (key.id === 'up' || key.id === 'k') offset--
+            else if (key.id === 'down' || key.id === 'j') offset++
             else return
             ui.requestRender()
           },
@@ -115,11 +162,20 @@ export function todoView(pi: ExtensionAPI, state: string, enabled: () => boolean
   pi.on('agent_end', (event, ctx) => {
     if (!changed || ctx.agent.kind !== 'main' || event.willContinue || event.awaitingAsyncWork) return
     changed = false
+    const reply = event.messages.findLast((message) => message.role === 'assistant')
+    const content = reply?.content
+    const text =
+      typeof content === 'string'
+        ? content
+        : Array.isArray(content)
+          ? content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+          : ''
+    const question = /[?？]$/.test(text.trim().replace(/[\s*_~`]+$/g, ''))
     // Let the host finish settling. Never hold the agent open while the user reads.
     const timer = ctx.setTimeout(() => {
       cancelTimer = undefined
       if (!enabled() || !isOrchestrator(ctx.models.current()) || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText()) return
-      void show(ctx, true).catch(error => ctx.ui.notify(String(error), 'warning'))
+      void show(ctx, true, question).catch(error => ctx.ui.notify(String(error), 'warning'))
     }, 100)
     cancelTimer = () => {
       ctx.clearTimer(timer)

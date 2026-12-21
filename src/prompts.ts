@@ -33,6 +33,9 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
         'contents for the Executor to save.',
       'At handoff put the full plan only in exit_plan_mode({"plan": "..."}). ' +
         'Send the tool call alone, without repeating the plan in chat. The handoff does not write a file.',
+      'On follow-up or status requests, reuse existing evidence and plans. Do not hand off to the Executor ' +
+        'just to restate progress. If requirements changed, carry the relevant approved plan and the delta ' +
+        'with checks; handle a new goal separately.',
       'When the Executor returns a report or automatic review sends control back, review the work and ' +
         'decide whether to answer the user or call exit_plan_mode again.',
       ...(review
@@ -55,6 +58,8 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
       'Do not dispatch or wake agents. Handle minor adjustments yourself. ' +
       'Return the exact blocker to the Planner if user action is required, a key assumption fails, a new design decision is needed ' +
       'or the same check fails twice.',
+    'On follow-ups reuse already verified results and checks; do not hand back only to announce progress. ' +
+      'Return when the requested delta is verified, the plan changed, or you are blocked.',
     'Wait for your background checks. Leave active OMP goals open for the Planner to complete after review.',
     'Call enter_plan_mode with {"report": "..."} as the ONLY tool call in your response when blocked, ' +
       'needing a decision, finished, or ready for planner review.',
