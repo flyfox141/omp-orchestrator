@@ -94,7 +94,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   // A handoff tool may switch the live route before its author's message ends.
   let turnPhase: Phase | undefined
   let ui: Preferences = { statusBar: true }
-  const todos = todoView(pi, STATE, () => active && ui.todoAuto !== false)
+  const todos = todoView(pi, STATE, () => active && ui.todoAuto === true)
   const allowances = new Map<string, Allowance>()
   const cancelled = new Set<string>()
   const batches = new Map<string, { size: number; handoff: boolean }>()

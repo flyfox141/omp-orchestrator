@@ -584,6 +584,8 @@ it('off switches to the planner model, restores tools and stays inert until orch
   const result = await h.emit('before_agent_start', { systemPrompt: ['base'] })
   expect(result.systemPrompt[0]).toBe('base')
   expect(result.systemPrompt[1]).toContain('Orchestrator is active')
+  expect(result.systemPrompt[1]).toContain('unique phase names')
+  expect(result.systemPrompt[1]).toContain('group all tasks for each phase in one items array')
   expect(result.message).toBeUndefined()
   expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
   expect(h.activeTools()).toContain('exit_plan_mode')
@@ -757,7 +759,7 @@ it('matches role colors after handoff without assigning the auto-advanced review
   expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
 })
 
-it('opens by default only after a settled change and preserves manual mode on restore', async () => {
+it('keeps automatic TODO off by default and preserves explicit auto/manual mode on restore', async () => {
   vi.useFakeTimers()
   try {
     const h = await start()
@@ -772,41 +774,55 @@ it('opens by default only after a settled change and preserves manual mode on re
     await settle()
     expect(h.ctx.ui.custom).not.toHaveBeenCalled()
     update()
-    await settle(true)
+    await settle()
     expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    await settle()
-    await settle()
+    await h.cmd('orchestrator', 'todo')
     expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    await h.cmd('orchestrator', 'todo auto')
+    update()
+    await settle(true)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
     h.ctx.ui.getEditorText = () => 'draft'
     update()
     await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
     h.ctx.ui.getEditorText = () => ''
-    h.entries.push({ type: 'custom', customType: UI, data: { statusBar: false } })
     update()
     h.emit('agent_end', { messages: [message] })
     h.emit('session_branch')
     await vi.advanceTimersByTimeAsync(200)
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
     update()
     await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
     await h.cmd('orchestrator', 'todo manual')
     h.emit('session_switch')
     update()
     await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
     await h.cmd('orchestrator', 'todo auto')
+    h.emit('session_branch')
+    update()
+    await settle()
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(4)
+    // Old UI records with only statusBar restore as manual.
+    h.entries.push({ type: 'custom', customType: UI, data: { statusBar: false } })
     h.emit('session_switch')
     update()
     await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(4)
   } finally { vi.useRealTimers() }
 })
 
-it('opens automatically only after a completed task and outside a direct question', async () => {
+it('opens automatically only after explicit auto and outside a direct question', async () => {
   vi.useFakeTimers()
   try {
     const h = await start()
+    await h.cmd('orchestrator', 'todo auto')
     const update = (statuses: string[]) => {
       const message = {
         role: 'toolResult',

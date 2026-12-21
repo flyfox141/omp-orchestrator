@@ -77,7 +77,8 @@ export function orchestratorGuidance() {
     PHASE_MARKER +
       ' Orchestrator is active. Speak as one assistant. Keep updates brief and focused on the ' +
       'work. Omit role names and permission announcements unless asked or needed to explain a blocker. ' +
-      'Use plain task names without role tags in todo.',
+      'Use plain task names without role tags in todo. ' +
+      'In todo init, use unique phase names and group all tasks for each phase in one items array.',
     'Handoff tools must be called alone, never in a batch with other tools. ' +
       'Implement directly in the Executor role instead of delegating to another implementation agent. ' +
       'Respect user instructions, host approvals and tool permissions.',
