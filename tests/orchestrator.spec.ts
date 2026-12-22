@@ -112,6 +112,7 @@ it('routes planner, executor and handback to real targets with independent effor
   expect(promptOf(initial)).toContain('Current role: Planner')
   expect(promptOf(initial)).toContain('one direct question')
   expect(promptOf(initial)).toContain('A todo reminder is not user input')
+  expect(promptOf(initial)).toContain('Todos may be stale')
   expect(promptOf(initial)).toContain('reuse existing evidence and plans')
   expect(promptOf(initial)).toContain('delta')
   expect(promptOf(initial)).toContain('handle a new goal separately')
@@ -173,6 +174,7 @@ it('routes planner, executor and handback to real targets with independent effor
   const executing = await h.emit('context', { messages: [] })
   expect(promptOf(executing)).toContain('Current role: Executor')
   expect(promptOf(executing)).not.toContain('one direct question')
+  expect(promptOf(executing)).toContain('Todos may be stale')
   expect(promptOf(executing)).toContain('0/30')
   expect(promptOf(executing)).toContain('do not hand back only to announce progress')
 

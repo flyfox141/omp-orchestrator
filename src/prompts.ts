@@ -1,6 +1,13 @@
 import type { Phase } from './provider.js'
 import { MAX_EXECUTOR_RESPONSES, PHASE_MARKER } from './policy.js'
 
+const discussion =
+  'Follow the latest user intent. Todos may be stale. Answer standalone questions and stop, even after ' +
+  'earlier approval. If the user reconsiders the plan, pause affected work even under an active goal. ' +
+  'A todo reminder is not user input. After answering or while paused, acknowledge it briefly without ' +
+  'tools, todo changes or new handoffs. Resume on explicit instruction. A status-only question during ' +
+  'authorized ongoing work or an active goal allows continuation if direction is unchanged.'
+
 /** Developer-role instructions for the role that owns the next request. */
 export function phasePrompt(phase: Phase, count: number, review: boolean) {
   if (phase === 'plan') {
@@ -11,11 +18,11 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
       'For multi-step work, create or resume one shared todo list. Keep a separate last item for final ' +
         'acceptance, distinct from implementation checks. In the handoff name that exact item and tell the ' +
         'Executor to leave it open. On return inspect changes and evidence yourself before marking it done.',
+      discussion,
       'Finish independent work first. If only the user can act, decide or confirm, keep blocked todos ' +
         'and goals open. Use ask for a required decision when available and appropriate. Otherwise end ' +
-        'with one direct question in the user’s language ending in ? or ？, with nothing after it. ' +
-        'A todo reminder is not user input. While still blocked, repeat only the question, without ' +
-        'rechecking or handing off to the Executor.',
+        'with one direct question in the user’s language ending in ? or ？, with nothing after it, only ' +
+        'when a real decision is needed.',
       'Use current tools and results for permissions. If goal status matters and is unclear, use ' +
         'goal({"op":"get"}) when available. Otherwise deliver normally. ' +
         'If asked and unable to verify, say so briefly. Do not search files or history for live status or ' +
@@ -60,6 +67,7 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
       'or the same check fails twice.',
     'On follow-ups reuse already verified results and checks; do not hand back only to announce progress. ' +
       'Return when the requested delta is verified, the plan changed, or you are blocked.',
+    discussion,
     'Wait for your background checks. Leave active OMP goals open for the Planner to complete after review.',
     'Call enter_plan_mode with {"report": "..."} as the ONLY tool call in your response when blocked, ' +
       'needing a decision, finished, or ready for planner review.',
