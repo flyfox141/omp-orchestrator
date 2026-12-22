@@ -38,7 +38,7 @@ Try this in an empty working directory.
 
 By default the full plan goes only in `exit_plan_mode(plan)`. Expand the handoff in the transcript to read it. You can ask the Planner to show the plan and wait for approval before handoff. If you want a `PLAN.md` in the workspace, ask for it explicitly. The Executor writes the file from the agreed plan. The handoff itself creates no project files.
 
-Each new request starts with the Planner. It can answer directly or call `exit_plan_mode` with a plan. The Executor calls `enter_plan_mode` to return a report or ask for a decision. After 30 completed Executor responses, control returns to the Planner for review. This counts model responses, not tool calls.
+Each new request starts with the Planner. It can answer directly or call `exit_plan_mode` with a plan. The Executor calls `enter_plan_mode` to return a report or ask for a decision. After 30 completed Executor responses, control returns to the Planner for review. This counts model responses, not tool calls; tools called by the 30th response finish before control returns.
 
 Follow-up and status requests reuse existing evidence and plans; the Planner does not hand off just to restate progress. Changed requirements carry the relevant approved plan plus the delta and checks. New goals are handled separately.
 

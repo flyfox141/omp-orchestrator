@@ -93,6 +93,11 @@ function promptOf(result: any) {
   expect(developer.role).toBe('developer')
   return developer.content as string
 }
+function reviewNotices(h: ReturnType<typeof host>) {
+  return h.ctx.ui.notify.mock.calls.filter(
+    (call) => typeof call[0] === 'string' && call[0].includes('Automatic review') && call[1] === 'info',
+  )
+}
 
 it('routes planner, executor and handback to real targets with independent effort and auth', async () => {
   const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
@@ -453,8 +458,13 @@ it.each(['message_end', 'turn_end'])(
     expect(h.sentMessages).toHaveLength(0)
     h.emit('turn_start')
     finish('read')
+    expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 30 })
+    expect(h.sentMessages).toHaveLength(0)
+    expect(reviewNotices(h)).toHaveLength(0)
+    await h.emit('context', { messages: [] })
     expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
-    expect(h.sentMessages).toHaveLength(1)
+    expect(h.sentMessages).toHaveLength(0)
+    expect(reviewNotices(h)).toHaveLength(1)
   },
 )
 
@@ -1482,23 +1492,30 @@ it('keeps response-30 tool preflight and explicit handback working', async () =>
   for (let index = 1; index <= 29; index++) completed()
   expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 29 })
 
-  h.emit('assistant_message', {
-    message: {
-      role: 'assistant',
-      content: [{ type: 'toolCall', id: 'write-30', name: 'write', arguments: {} }],
-    },
-  })
+  const reply30 = {
+    role: 'assistant',
+    stopReason: 'toolUse',
+    content: [
+      { type: 'toolCall', id: 'write-30', name: 'write', arguments: {} },
+      { type: 'toolCall', id: 'bash-30', name: 'bash', arguments: {} },
+    ],
+  }
+  h.emit('assistant_message', { message: reply30 })
   expect(h.emit('tool_call', { toolCallId: 'write-30', toolName: 'write', input: {} })).toBeUndefined()
-  h.emit('message_end', {
-    message: {
-      role: 'assistant',
-      stopReason: 'stop',
-      content: [{ type: 'toolCall', id: 'write-30', name: 'write', arguments: {} }],
-    },
-  })
+  h.emit('message_end', { message: reply30 })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 30 })
+  expect(h.sentMessages).toHaveLength(0)
+  expect(h.emit('tool_call', { toolCallId: 'bash-30', toolName: 'bash', input: {} })).toBeUndefined()
+  expect(h.activeTools()).toContain('exit_plan_mode')
+  expect(h.activeTools()).not.toContain('enter_plan_mode')
+  h.emit('turn_end', { message: reply30 })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 30 })
+  expect(h.sentMessages).toHaveLength(0)
+  expect(reviewNotices(h)).toHaveLength(0)
+  await h.emit('context', { messages: [] })
   expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
-  expect(h.sentMessages).toHaveLength(1)
-  expect(h.sentMessages[0].options).toMatchObject({ triggerTurn: false })
+  expect(h.sentMessages).toHaveLength(0)
+  expect(reviewNotices(h)).toHaveLength(1)
 
   await handoff(h, 'exit_plan_mode', 'exit-2', 'again')
   for (let index = 1; index <= 29; index++) completed()
@@ -1536,13 +1553,74 @@ it('keeps response-30 tool preflight and explicit handback working', async () =>
       ],
     },
   })
-  expect(h.sentMessages).toHaveLength(1)
+  expect(h.sentMessages).toHaveLength(0)
   expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 29 })
   const returned = await callTool(h, 'enter_plan_mode', 'enter-30', { report: 'finished' })
   expect(returned.details).toEqual({ phase: 'plan', report: 'finished' })
   expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
-  expect(h.sentMessages).toHaveLength(1)
+  expect(h.sentMessages).toHaveLength(0)
+  h.emit('turn_end', { message: { role: 'assistant', stopReason: 'toolUse', content: [] } })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+  expect(h.sentMessages).toHaveLength(0)
+  expect(reviewNotices(h)).toHaveLength(1)
 })
+
+it.each(['context', 'before_agent_start', 'off'])(
+  'settles a deferred automatic review once via %s without interrupting the tool batch',
+  async (event) => {
+    const h = await start()
+    await handoff(h, 'exit_plan_mode', 'exit-1', 'go')
+    for (let index = 1; index <= 29; index++)
+      h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+    const reply = {
+      role: 'assistant',
+      stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: 'read-30', name: 'read', arguments: {} }],
+    }
+    h.emit('assistant_message', { message: reply })
+    expect(h.emit('tool_call', { toolCallId: 'read-30', toolName: 'read', input: {} })).toBeUndefined()
+    h.emit('message_end', { message: reply })
+    expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 30 })
+    expect(h.sentMessages).toHaveLength(0)
+    expect(reviewNotices(h)).toHaveLength(0)
+    h.emit('turn_end', { message: reply })
+    expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 30 })
+    expect(reviewNotices(h)).toHaveLength(0)
+
+    if (event === 'context') {
+      const result = await h.emit('context', { messages: [] })
+      expect(promptOf(result)).toContain('Current role: Planner')
+      expect(promptOf(result)).toContain('Automatic review')
+      expect(h.activeTools()).toContain('exit_plan_mode')
+      expect(h.activeTools()).not.toContain('enter_plan_mode')
+      expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
+      expect(h.sentMessages).toHaveLength(0)
+      expect(reviewNotices(h)).toHaveLength(1)
+      const again = await h.emit('context', { messages: [] })
+      expect(promptOf(again)).toContain('Current role: Planner')
+      expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0, review: true })
+      expect(h.sentMessages).toHaveLength(0)
+      expect(reviewNotices(h)).toHaveLength(1)
+      return
+    }
+    if (event === 'before_agent_start') {
+      await h.emit('before_agent_start', { systemPrompt: ['base'], prompt: 'next' })
+      expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+      h.emit('turn_end', { message: reply })
+      expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+      expect(h.sentMessages).toHaveLength(0)
+      expect(reviewNotices(h)).toHaveLength(0)
+      expect(states(h).some((entry) => entry.data.review === true)).toBe(false)
+      return
+    }
+    await h.setModel(h.model)
+    h.emit('turn_end', { message: reply })
+    expect(h.sentMessages).toHaveLength(0)
+    expect(reviewNotices(h)).toHaveLength(0)
+    expect(states(h).at(-1)?.data).toEqual({ phase: 'plan', count: 0 })
+    expect(states(h).some((entry) => entry.data.review === true)).toBe(false)
+  },
+)
 
 it.each(['session_switch', 'session_shutdown', 'session_clear', 'handoff', 'off', 'role', 'abort'])(
   'rejects a pending credential lookup after %s',

@@ -168,7 +168,11 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   }
   async function applyOwnedTools(ctx: ExtensionContext) {
     const current = pi.getActiveTools()
-    const wanted = active ? (phase === 'plan' ? EXIT : ENTER) : undefined
+    const wanted = active
+      ? phase === 'plan' || count >= MAX_EXECUTOR_RESPONSES
+        ? EXIT
+        : ENTER
+      : undefined
     const others = current.filter((name) => HANDOFF[name] && name !== wanted)
     const hasWanted = wanted === undefined || current.includes(wanted)
     if (hasWanted && others.length === 0) {
@@ -327,16 +331,35 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (pending.kind === ENTER && pending.version === version && pending.key === key) return true
     return false
   }
+  function beginReview(ctx: ExtensionContext) {
+    phase = 'plan'
+    count = 0
+    review = true
+    appendState()
+    publishRoute(ctx)
+    void applyOwnedTools(ctx)
+    refreshFooter(ctx)
+  }
+  // A response with tool calls keeps its tools running under the Executor phase; the switch
+  // waits for the next request, so an interrupt or a new user message can cancel it. It is
+  // notified instead of injected so the Planner is not asked for another turn.
+  function reviewIfDue(ctx: ExtensionContext) {
+    if (!active || phase !== 'execute' || count < MAX_EXECUTOR_RESPONSES) return
+    if (!isOrchestrator(ctx.models.current())) return
+    beginReview(ctx)
+    ctx.ui.notify(
+      bi(
+        '自动审查：执行器已完成 30 次响应，控制权返回规划者。',
+        'Automatic review: executor completed 30 responses; control returned to planner.',
+      ),
+      'info',
+    )
+  }
   function completeExecutorResponse(ctx: ExtensionContext, hasToolCalls: boolean) {
     if (!active || phase !== 'execute' || pendingEnter(ctx)) return
     count++
-    if (count >= MAX_EXECUTOR_RESPONSES) {
-      phase = 'plan'
-      count = 0
-      review = true
-      appendState()
-      publishRoute(ctx)
-      void applyOwnedTools(ctx)
+    if (count >= MAX_EXECUTOR_RESPONSES && !hasToolCalls) {
+      beginReview(ctx)
       pi.sendMessage(
         {
           customType: RECORD,
@@ -348,11 +371,12 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
           excludeFromContext: false,
           details: { phase: 'plan', review: true },
         },
-        hasToolCalls ? { triggerTurn: false } : { triggerTurn: true, deliverAs: 'nextTurn' },
+        { triggerTurn: true, deliverAs: 'nextTurn' },
       )
-    } else {
-      appendState()
+      return
     }
+    appendState()
+    if (count >= MAX_EXECUTOR_RESPONSES) void applyOwnedTools(ctx)
     refreshFooter(ctx)
   }
 
@@ -536,6 +560,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   let lastRequestOrchestrated = false
   pi.on('context', (event, ctx) => {
     if (ctx.agent.kind !== 'main') return
+    reviewIfDue(ctx)
     const roleSpec = phase === 'plan' ? specs.planner : specs.executor
     sync(ctx, false, true, isOrchestrator(ctx.models.current()) && aliasSpec.test(roleSpec ?? ''))
     const exiting = lastRequestOrchestrated && !active && !isVirtual(ctx.models.current())
