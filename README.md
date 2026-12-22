@@ -44,7 +44,7 @@ Follow-up and status requests reuse existing evidence and plans; the Planner doe
 
 The Planner can use OMP's `scout`, `reviewer` and `security-reviewer` for read-only work. The plugin restricts these helpers to inspection and reporting, including blocking shell commands. The Executor cannot dispatch OMP subagents. These rules apply to OMP tools. The Executor can still run commands with your normal OMP permissions.
 
-Role lookup follows `planner → lead → task` and `executor → sidekick → smol`. Use `/orchestrator planner` or `/orchestrator executor` to change one role.
+Role lookup follows `planner → lead → task` and `executor → sidekick → smol`. Use `/orchestrator planner` or `/orchestrator executor` to change one role. Role changes, including alias target updates, apply at the next request without resetting phase progress or the executor count.
 
 Use `/orchestrator ui` for display options, `/orchestrator usage` for session costs and `/orchestrator language zh` for Chinese. Run `/orchestrator off` to return to the Planner model.
 

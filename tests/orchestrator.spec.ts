@@ -1194,6 +1194,56 @@ it('renders compact localized records and handoffs without internal protocol tex
   await h.cmd('orchestrator', 'language en')
 })
 
+it('refreshes alias targets and effort at request boundaries without resetting phase progress', async () => {
+  const h = install({ planner: '@plan', executor: '@exec' })
+  roles.plan = 'magpie/lead'
+  roles.exec = 'magpie/worker'
+  h.models.push({ provider: 'magpie', id: 'lead2' }, { provider: 'magpie', id: 'worker2' })
+  await h.setModel(h.orchestrator)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  roles.plan = 'magpie/lead2'
+  await h.emit('context', { messages: [] })
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[2])
+
+  await handoff(h, 'exit_plan_mode', 'exit-1', 'go')
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  h.emit('message_end', { message: { role: 'assistant', stopReason: 'stop' } })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 2 })
+  roles.exec = 'magpie/worker2'
+  await h.emit('context', { messages: [] })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 2 })
+  expect(promptOf(await h.emit('context', { messages: [] }))).toContain('2/30')
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[3])
+
+  roles.executor = 'magpie/worker:high'
+  await h.emit('context', { messages: [] })
+  expect(states(h).at(-1)?.data).toEqual({ phase: 'execute', count: 2 })
+  h.aiScript.next = { events: [] }
+  await collect(h)
+  expect(h.aiScript.calls.at(-1)?.model).toBe(h.models[1])
+  expect(h.aiScript.calls.at(-1)?.options).toMatchObject({ reasoning: 'high' })
+})
+
+it('rejects a pending credential lookup when context refresh changes an alias target', async () => {
+  const h = install({ planner: '@plan', executor: '@exec' })
+  roles.plan = 'magpie/lead'
+  roles.exec = 'magpie/worker'
+  h.models.push({ provider: 'magpie', id: 'lead2' })
+  await h.setModel(h.orchestrator)
+  await h.emit('before_agent_start', { systemPrompt: [] })
+  const auth = Promise.withResolvers<string>()
+  h.ctx.modelRegistry.getApiKey.mockReturnValueOnce(auth.promise)
+  const pending = collect(h)
+  roles.plan = 'magpie/lead2'
+  await h.emit('context', { messages: [] })
+  auth.resolve('key/magpie/lead')
+  await expect(pending).rejects.toThrow('Orchestrator')
+})
+
 it('avoids redundant role resolution and tool rewrites on unchanged polls', async () => {
   const h = await start()
   const resolve = vi.spyOn(h.ctx.models, 'resolve')

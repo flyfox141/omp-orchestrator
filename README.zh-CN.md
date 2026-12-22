@@ -44,7 +44,7 @@ omp
 
 Planner 可以派发 `scout`、`reviewer` 和 `security-reviewer`。插件将这些助手限制为只读调查和汇报，禁止执行 Shell 命令。Executor 不能派发 OMP 子代理。这些限制作用于 OMP 工具，Executor 仍可按宿主权限运行命令。
 
-模型角色依次回退到 `planner → lead → task` 和 `executor → sidekick → smol`。用 `/orchestrator planner` 或 `/orchestrator executor` 单独更换一个模型。
+模型角色依次回退到 `planner → lead → task` 和 `executor → sidekick → smol`。用 `/orchestrator planner` 或 `/orchestrator executor` 单独更换一个模型。更改角色（包括别名目标更新）会在下一次请求生效，不会重置阶段进度或执行器计数。
 
 用 `/orchestrator ui` 调整显示， `/orchestrator usage` 查看费用， `/orchestrator language zh` 切换到中文。用 `/orchestrator off` 返回 Planner 模型。
 

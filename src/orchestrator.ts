@@ -48,6 +48,7 @@ import { todoView } from './todo.js'
 // Entry types keep their historical names so sessions written by omp-fusion-lite restore unchanged.
 const STATE = 'omp-fusion-lite.orchestrator.state'
 const UI = 'omp-fusion-lite.orchestrator.ui'
+const aliasSpec = /^(?:@|pi\/|\*)/
 interface SavedState {
   phase: Phase
   count: number
@@ -535,7 +536,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   let lastRequestOrchestrated = false
   pi.on('context', (event, ctx) => {
     if (ctx.agent.kind !== 'main') return
-    sync(ctx, false, true, false)
+    const roleSpec = phase === 'plan' ? specs.planner : specs.executor
+    sync(ctx, false, true, isOrchestrator(ctx.models.current()) && aliasSpec.test(roleSpec ?? ''))
     const exiting = lastRequestOrchestrated && !active && !isVirtual(ctx.models.current())
     lastRequestOrchestrated = active
     if (!active && !exiting) return
