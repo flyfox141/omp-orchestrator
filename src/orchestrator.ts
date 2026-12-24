@@ -61,7 +61,6 @@ interface Allowance {
 }
 interface Preferences {
   statusBar: boolean
-  todoAuto?: boolean
 }
 
 // The model picker needs the pair even while another mode owns the conversation.
@@ -95,7 +94,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   // A handoff tool may switch the live route before its author's message ends.
   let turnPhase: Phase | undefined
   let ui: Preferences = { statusBar: true }
-  const todos = todoView(pi, STATE, () => active && ui.todoAuto === true)
+  const todos = todoView(pi, STATE)
   const allowances = new Map<string, Allowance>()
   const cancelled = new Set<string>()
   const batches = new Map<string, { size: number; handoff: boolean }>()
@@ -648,7 +647,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (entry.type !== 'custom') continue
       if (entry.customType === UI) {
         const data = entry.data as Partial<Preferences> | undefined
-        savedUi = { statusBar: data?.statusBar !== false, todoAuto: data?.todoAuto }
+        savedUi = { statusBar: data?.statusBar !== false }
       }
       if (entry.customType === STATE) {
         const data = entry.data as { phase?: unknown; count?: unknown; review?: unknown } | undefined
@@ -816,15 +815,9 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (ctx.agent.kind !== 'main') return
       const action = args.trim()
       sync(ctx, true)
-      if (action === 'todo' || action.startsWith('todo ')) {
+      if (action === 'todo') {
         if (!active || ctx.mode !== 'tui') return ctx.ui.notify('/model orchestrator/auto', 'warning')
-        if (action === 'todo') return todos.show(ctx)
-        const mode = action.slice(5).trim()
-        if (mode !== 'auto' && mode !== 'manual') return ctx.ui.notify('/orchestrator todo [auto | manual]', 'warning')
-        todos.reset()
-        ui = { ...ui, todoAuto: mode === 'auto' }
-        pi.appendEntry(UI, ui)
-        return ctx.ui.notify('TODO · ' + mode, 'info')
+        return todos.show(ctx)
       }
       const summary = ['status', 'usage', 'cache'].includes(action) ? cacheSummary(ctx) : undefined
       if (action === 'cache')
@@ -886,7 +879,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
         )
         if (!choice || versionAtPick !== pickVersion) return
         if (choice !== 'on' && choice !== 'off') return ctx.ui.notify('/orchestrator ui', 'warning')
-        ui = { ...ui, statusBar: choice === 'on' }
+        ui = { statusBar: choice === 'on' }
         pi.appendEntry(UI, ui)
         refreshFooter(ctx)
         return ctx.ui.notify(bi('状态栏', 'Status bar: ') + visibility(ui.statusBar), 'info')

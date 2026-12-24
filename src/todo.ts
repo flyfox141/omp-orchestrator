@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util'
 import type { ExtensionAPI, ExtensionContext } from '@oh-my-pi/pi-coding-agent'
 import { bi } from './preferences.js'
-import { isOrchestrator, type Phase } from './provider.js'
+import type { Phase } from './provider.js'
 import { executorColor } from './status.js'
 
 type Stage = { name: string; tasks: { content: string; status: string }[] }
@@ -83,30 +83,19 @@ function history(ctx: ExtensionContext, state: string) {
   return { phases, owners }
 }
 
-export function todoView(pi: ExtensionAPI, state: string, enabled: () => boolean) {
-  let changed = false
+export function todoView(pi: ExtensionAPI, state: string) {
   let overlay: AbortController | undefined
-  let cancelTimer: (() => void) | undefined
   function reset() {
-    changed = false
-    cancelTimer?.()
     overlay?.abort()
     overlay = undefined
   }
-  async function show(ctx: ExtensionContext, automatic = false, question = false) {
+  async function show(ctx: ExtensionContext) {
     if (overlay) return
-    cancelTimer?.()
-    changed = false
     const { phases, owners } = history(ctx, state)
     if (!phases.length) {
-      if (!automatic) ctx.ui.notify(bi('当前分支暂无任务', 'No tasks on this branch.'), 'info')
+      ctx.ui.notify(bi('当前分支暂无任务', 'No tasks on this branch.'), 'info')
       return
     }
-    if (
-      automatic &&
-      (!phases.some((phase) => phase.tasks.some((task) => task.status === 'completed')) || question)
-    )
-      return
     const controller = overlay = new AbortController()
     try {
       await ctx.ui.custom<void>((ui, theme, _keybindings, done) => {
@@ -154,39 +143,8 @@ export function todoView(pi: ExtensionAPI, state: string, enabled: () => boolean
       if (overlay === controller) overlay = undefined
     }
   }
-  pi.on('tool_result', (event, ctx) => {
-    if (!enabled() || ctx.agent.kind !== 'main' || ctx.mode !== 'tui' || event.toolName !== 'todo' || event.isError) return
-    const d = event.details as Snapshot | undefined
-    if (d?.phases && d.op !== 'view') changed = true
-  })
-  pi.on('agent_end', (event, ctx) => {
-    if (!changed || ctx.agent.kind !== 'main' || event.willContinue || event.awaitingAsyncWork) return
-    changed = false
-    const reply = event.messages.findLast((message) => message.role === 'assistant')
-    const content = reply?.content
-    const text =
-      typeof content === 'string'
-        ? content
-        : Array.isArray(content)
-          ? content.map((part) => (part.type === 'text' ? part.text : '')).join('')
-          : ''
-    const question = /[?？]$/.test(text.trim().replace(/[\s*_~`]+$/g, ''))
-    // Let the host finish settling. Never hold the agent open while the user reads.
-    const timer = ctx.setTimeout(() => {
-      cancelTimer = undefined
-      if (!enabled() || !isOrchestrator(ctx.models.current()) || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText()) return
-      void show(ctx, true, question).catch(error => ctx.ui.notify(String(error), 'warning'))
-    }, 100)
-    cancelTimer = () => {
-      ctx.clearTimer(timer)
-      cancelTimer = undefined
-    }
-  })
   pi.on('agent_start', (_, ctx) => {
-    if (ctx.agent.kind === 'main') {
-      cancelTimer?.()
-      overlay?.abort()
-    }
+    if (ctx.agent.kind === 'main') overlay?.abort()
   })
   return { reset, show }
 }

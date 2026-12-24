@@ -22,7 +22,7 @@ const commands = [
   ['planner', '只选择规划模型', 'Choose the planner model'],
   ['executor', '只选择执行模型', 'Choose the executor model'],
   ['ui', '设置状态栏', 'Footer status bar'],
-  ['todo', '彩色任务列表，可用 auto / manual', 'Color-coded tasks (auto / manual)'],
+  ['todo', '查看彩色任务列表', 'Color-coded task list'],
   ['language', '切换界面语言', 'Interface language'],
   ['usage', '查看本会话费用', 'Session costs'],
   ['cache', '当前分支规划与执行模型的缓存估计', 'Branch cache estimates for Planner and Executor'],

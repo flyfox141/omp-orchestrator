@@ -771,110 +771,32 @@ it('matches role colors after handoff without assigning the auto-advanced review
   expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
 })
 
-it('keeps automatic TODO off by default and preserves explicit auto/manual mode on restore', async () => {
+it('opens the TODO view only on the manual command, even in sessions that saved auto mode', async () => {
   vi.useFakeTimers()
   try {
     const h = await start()
     const message = todoResult(['Design'])
-    h.entries.push({ type: 'message', message })
-    const update = () => h.emit('tool_result', message)
-    const settle = async (willContinue = false) => {
-      h.emit('agent_end', { willContinue, messages: [message] })
-      await vi.advanceTimersByTimeAsync(200)
-    }
-    h.emit('todo_reminder', { attempt: 1, maxAttempts: 3 })
-    await settle()
-    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    update()
-    await settle()
-    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    await h.cmd('orchestrator', 'todo')
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
-    await h.cmd('orchestrator', 'todo auto')
-    update()
-    await settle(true)
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
-    h.ctx.ui.getEditorText = () => 'draft'
-    update()
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
-    h.ctx.ui.getEditorText = () => ''
-    update()
-    h.emit('agent_end', { messages: [message] })
-    h.emit('session_branch')
-    await vi.advanceTimersByTimeAsync(200)
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
-    update()
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
-    await h.cmd('orchestrator', 'todo manual')
+    const uiEntries = () => h.entries.filter((e: any) => e.type === 'custom' && e.customType === UI)
+    h.entries.push({ type: 'custom', customType: UI, data: { statusBar: true, todoAuto: true } },
+      { type: 'message', message })
     h.emit('session_switch')
-    update()
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(3)
-    await h.cmd('orchestrator', 'todo auto')
-    h.emit('session_branch')
-    update()
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(4)
-    // Old UI records with only statusBar restore as manual.
-    h.entries.push({ type: 'custom', customType: UI, data: { statusBar: false } })
-    h.emit('session_switch')
-    update()
-    await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(4)
-  } finally { vi.useRealTimers() }
-})
-
-it('opens automatically only after explicit auto and outside a direct question', async () => {
-  vi.useFakeTimers()
-  try {
-    const h = await start()
-    await h.cmd('orchestrator', 'todo auto')
-    const update = (statuses: string[]) => {
-      const message = {
-        role: 'toolResult',
-        toolName: 'todo',
-        isError: false,
-        details: {
-          op: 'done',
-          phases: [{ name: 'Work', tasks: statuses.map((status, index) => ({ content: 'Task ' + index, status })) }],
-          completedTasks: [],
-        },
-      }
-      h.entries.push({ type: 'message', message })
+    const settle = async () => {
       h.emit('tool_result', message)
-    }
-    const settle = async (messages?: unknown[]) => {
-      h.emit('agent_end', {
-        messages: messages ?? [{ role: 'assistant', content: [{ type: 'text', text: 'Ready.' }] }],
-      })
+      h.emit('agent_end', { messages: [{ role: 'assistant', content: [{ type: 'text', text: 'Ready.' }] }] })
       await vi.advanceTimersByTimeAsync(200)
     }
-    update(['in_progress', 'pending'])
     await settle()
     expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    update(['completed', 'pending'])
-    await settle([{ role: 'assistant', content: [{ type: 'text', text: 'Proceed?  ' }] }])
-    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    update(['completed', 'in_progress'])
-    await settle([{ role: 'assistant', content: [{ type: 'text', text: '**Proceed?**' }] }])
-    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    update(['completed', 'in_progress'])
-    await settle([{ role: 'assistant', content: [{ type: 'text', text: '继续吗？\n' }] }])
-    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
-    update(['completed', 'in_progress'])
+    const before = uiEntries().length
+    await h.cmd('orchestrator', 'todo auto')
+    const last = h.ctx.ui.notify.mock.calls.at(-1)
+    expect(last?.[1]).toBe('warning')
+    expect(last?.[0]).toContain('todo auto')
+    expect(uiEntries()).toHaveLength(before)
     await settle()
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
-    update(['pending', 'pending'])
-    await settle([])
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
+    expect(h.ctx.ui.custom).not.toHaveBeenCalled()
     await h.cmd('orchestrator', 'todo')
-    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(2)
+    expect(h.ctx.ui.custom).toHaveBeenCalledTimes(1)
   } finally {
     vi.useRealTimers()
   }
