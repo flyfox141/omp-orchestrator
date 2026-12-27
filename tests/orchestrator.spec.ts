@@ -1238,6 +1238,30 @@ it('refreshes shared capabilities even when the base limits stay equal', async (
   expect(h.setModel).not.toHaveBeenCalled()
 })
 
+it('refreshes the selected model with the stricter side-turn cache policy of either role', async () => {
+  const h = await start()
+  const selected = () => ({ ...h.orchestrator, ...h.providers.get('orchestrator').models[0] })
+  h.ctx.models.list = () => [...h.models, selected()]
+  await h.setModel(selected())
+  const refresh = () => h.emit('before_agent_start', { systemPrompt: [] })
+  Object.assign(h.models[1], { api: 'antigravity-acp' })
+  await refresh()
+  expect(h.ctx.models.current()).toMatchObject({ sideTurnCache: 'turn-end' })
+  Object.assign(h.models[0], { sideTurnCache: 'never' })
+  await refresh()
+  expect(h.ctx.models.current()).toMatchObject({ sideTurnCache: 'never' })
+  Object.assign(h.models[0], { sideTurnCache: 'turn-end' })
+  Object.assign(h.models[1], { sideTurnCache: 'never' })
+  await refresh()
+  expect(selected().sideTurnCache).toBe('never')
+  Object.assign(h.models[0], { sideTurnCache: undefined })
+  Object.assign(h.models[1], { sideTurnCache: 'always' })
+  await refresh()
+  expect(h.ctx.models.current()).toMatchObject({ sideTurnCache: 'always' })
+  Object.assign(h.models[1], { api: 'openai-completions', sideTurnCache: undefined })
+  await refresh()
+  expect(selected().sideTurnCache).toBeUndefined()
+})
 it('refreshes selected orchestrator metadata but does not override a manual model choice', async () => {
   const h = await start({ planner: 'magpie/lead:low', executor: 'magpie/worker:high' })
   const oldOrchestrator = { provider: 'orchestrator', id: 'auto', contextWindow: 1000, maxTokens: 100 }

@@ -66,6 +66,20 @@ function sharedThinking(left: Model, right: Model): Model['thinking'] {
   if (efforts.length) return { mode: 'effort', efforts }
 }
 
+// Optional on OMP 19.8.11+, absent from the pinned SDK.
+type CachePolicy = { sideTurnCache?: 'always' | 'turn-end' | 'never' }
+export function sideTurnCache(model?: Model & CachePolicy) {
+  // The virtual API hides the transport from OMP's built-in cache rule.
+  return model?.sideTurnCache ?? (model?.api === 'antigravity-acp' ? 'turn-end' : undefined)
+}
+
+function sharedSideTurnCache(left?: Model, right?: Model) {
+  const a = sideTurnCache(left), b = sideTurnCache(right)
+  if (a === 'never' || b === 'never') return 'never'
+  if (a === 'turn-end' || b === 'turn-end') return 'turn-end'
+  return a ?? b
+}
+
 export function modelEntry(planner?: ResolvedRole, executor?: ResolvedRole): ProviderModelConfig {
   const left = planner?.model,
     right = executor?.model
@@ -102,7 +116,8 @@ export function modelEntry(planner?: ResolvedRole, executor?: ResolvedRole): Pro
     maxTokens: tokens.length ? Math.min(...tokens) : 32000,
     maxContextWindow: ceiling > contextWindow ? ceiling : undefined,
     promptCache: isDeepStrictEqual(left?.promptCache, right?.promptCache) ? left?.promptCache : undefined,
-  } satisfies ProviderModelConfig & Partial<Model>
+    sideTurnCache: sharedSideTurnCache(left, right),
+  } satisfies ProviderModelConfig & Partial<Model> & CachePolicy
   return entry
 }
 

@@ -27,6 +27,7 @@ import {
   isVirtual,
   orchestratorRoots,
   registerRouteProvider,
+  sideTurnCache,
   type Phase,
   type RouteRecord,
 } from './provider.js'
@@ -156,7 +157,8 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       target &&
       current &&
       isOrchestrator(current) &&
-      capabilities.some((key) => !isDeepStrictEqual(current[key], target[key]))
+      (sideTurnCache(current) !== sideTurnCache(target) ||
+        capabilities.some((key) => !isDeepStrictEqual(current[key], target[key])))
     )
       void pi.setModel(target).catch(() => ctx.ui.notify('/model orchestrator/auto', 'warning'))
   }
