@@ -58,9 +58,10 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
     'Follow the latest exit_plan_mode plan in order. Planning is complete. ' +
       'If a plan file is required, save the supplied plan. ' +
       'Do not restart design or create extra planning documents.',
-    'Continue the shared todo without resetting it. Mark only verified implementation steps done. ' +
-      'Leave the final acceptance item pending for independent review, even after reading files and ' +
-      'passing tests. Return the check results.',
+    'Reuse the shared todo without resetting it or duplicating tasks. Use done with exact task names ' +
+      'for verified work, including steps the Planner already completed. ' +
+      'Append only new tasks, one phase per call, e.g. todo({"op":"append","phase":"Tests","items":["Check retries"]}). ' +
+      'The list field is for init only. Return check results and leave final acceptance pending for the Planner.',
     'Implement and verify directly. Preserve user changes and host approvals. ' +
       'Do not dispatch or wake agents. Handle minor adjustments yourself. ' +
       'Return the exact blocker to the Planner if user action is required, a key assumption fails, a new design decision is needed ' +

@@ -56,6 +56,8 @@ The view opens only when you run `/orchestrator todo`. OMP handles unfinished-ta
 
 When you switch to a regular model in the same session, the first request reminds it to continue directly without the handoff tools. Plans and tool results stay in the conversation.
 
+When switching directly from Fusion to Orchestrator, the first request reminds the current role to stop following Lead delegation rules and leave the former Sidekick idle. Approved plans, evidence, user constraints and required reviews and approvals still apply.
+
 Works independently or alongside [omp-fusion](https://github.com/flyfox141/omp-fusion).
 
 ## Development

@@ -180,6 +180,10 @@ it('routes planner, executor and handback to real targets with independent effor
   expect(promptOf(executing)).toContain('Current role: Executor')
   expect(promptOf(executing)).not.toContain('one direct question')
   expect(promptOf(executing)).toContain('Todos may be stale')
+  const append = promptOf(executing).match(/todo\((\{[^\n]+\})\)/)?.[1]
+  expect(JSON.parse(append ?? 'null')).toEqual({
+    op: 'append', phase: expect.stringMatching(/\S/), items: [expect.stringMatching(/\S/)],
+  })
   expect(promptOf(executing)).toContain('0/30')
   expect(promptOf(executing)).toContain('do not hand back only to announce progress')
 
@@ -555,6 +559,22 @@ it.each(['plan', 'execute'])('retires %s instructions once on ordinary Goal resu
   expect(await h.emit('context', { messages: [plan] })).toBeUndefined()
 })
 
+it('retires Fusion delegation once while preserving the report and current Planner role', async () => {
+  const h = await start()
+  const report = { role: 'toolResult', toolName: 'task', content: [] }
+  await h.setModel(h.foreign)
+  expect(await h.emit('context', { messages: [report] })).toBeUndefined()
+  await h.setModel(h.orchestrator)
+  const first = await h.emit('context', { messages: [report] })
+  expect(first.messages).toEqual([report, expect.objectContaining({ role: 'developer', synthetic: true })])
+  expect(promptOf(first)).toContain('Current role: Planner')
+  expect(promptOf(first)).toMatch(/Do not call sidekick_todo or wake the former Sidekick/)
+  expect(promptOf(first)).toMatch(/approved plans.*evidence.*review.*approval/)
+  const next = promptOf(await h.emit('context', first))
+  expect(next).toContain('Current role: Planner')
+  expect(next).not.toContain('sidekick_todo')
+})
+
 it.each(['session_clear', 'session_switch', 'fusion'])('drops exit guidance on %s', async (event) => {
   const h = await start()
   await h.emit('context', { messages: [] })
@@ -591,7 +611,7 @@ it('off switches to the planner model, restores tools and stays inert until orch
   await expect(collect(h)).rejects.toThrow('no active route')
   expect(h.aiScript.calls).toHaveLength(0)
 
-  // Reselecting orchestrator/auto restores routing without announcing a handoff.
+  // Reselecting orchestrator/auto restores routing. Context owns the switch notice.
   await h.setModel(h.orchestrator)
   const result = await h.emit('before_agent_start', { systemPrompt: ['base'] })
   expect(result.systemPrompt[0]).toBe('base')

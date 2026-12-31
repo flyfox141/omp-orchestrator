@@ -558,15 +558,16 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   })
 
   // Track actual requests, not menu selections. Goal resume can skip before_agent_start.
-  let lastRequestOrchestrated = false
+  let lastMode: string | undefined
   pi.on('context', (event, ctx) => {
     if (ctx.agent.kind !== 'main') return
     reviewIfDue(ctx)
     const roleSpec = phase === 'plan' ? specs.planner : specs.executor
     sync(ctx, false, true, isOrchestrator(ctx.models.current()) && aliasSpec.test(roleSpec ?? ''))
-    const exiting = lastRequestOrchestrated && !active && !isVirtual(ctx.models.current())
-    lastRequestOrchestrated = active
-    if (!active && !exiting) return
+    const model = ctx.models.current()
+    const previous = lastMode
+    lastMode = isVirtual(model) ? model?.provider : undefined
+    if (!active && (previous !== 'orchestrator' || lastMode)) return
     const messages = event.messages.filter((message) => {
       if (
         message.role === 'developer' &&
@@ -577,10 +578,14 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       if (message.role === 'custom' && 'customType' in message && message.customType === RECORD) return false
       return true
     })
+    const takeover = previous === 'fusion'
+      ? '\nIgnore prior Fusion Lead delegation rules. Do not call sidekick_todo or wake the former Sidekick. ' +
+        'Keep approved plans, evidence, user constraints and all review and approval requirements.'
+      : ''
     messages.push({
       role: 'developer',
       content: active
-        ? phasePrompt(phase, count, review)
+        ? phasePrompt(phase, count, review) + takeover
         : 'Orchestrator mode has ended. Continue the current task directly using the available tools. ' +
           'Prior Planner and Executor instructions no longer apply. Do not call exit_plan_mode or enter_plan_mode.',
       attribution: 'agent',
@@ -631,7 +636,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
       readOnlyChild ||= isHelper(ctx.agent, orchestratorRoots, childRoot)
       return
     }
-    lastRequestOrchestrated = false
+    lastMode = undefined
     owner = pair
     version++
     pickVersion++
@@ -692,7 +697,7 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   pi.on('session_clear', (_, ctx) => {
     if (ctx.agent.kind !== 'main') return
     todos.reset()
-    lastRequestOrchestrated = false
+    lastMode = undefined
     version++
     pickVersion++
     cancelPending()
