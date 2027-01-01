@@ -50,7 +50,7 @@ Planner 可以派发 `scout`、`reviewer` 和 `security-reviewer`。插件将这
 
 状态栏中的规划与执行模型和 `/orchestrator todo` 只读视图使用相同的主题色。已完成任务按标记完成的角色着色，归属不明的任务保持灰色。用 ↑/↓ 或 j/k 滚动，按 q、Esc 或 Enter（原生或 Kitty 编码按键）关闭全屏视图并返回原生列表。
 
-此视图只会在你输入 `/orchestrator todo` 时打开。未完成任务提醒由 OMP 单独管理。
+此视图只会在你输入 `/orchestrator todo` 时打开。Orchestrator 将 OMP 的未完成任务提醒压缩为一行，展开可查看完整清单。需要你手动操作或实测时，Planner 会直接询问结果。等待期间如果又收到提醒，助手最多用一句简短的话回应。
 
 `/orchestrator cache`、`status` 和 `usage` 显示当前分支中所选模型上次的缓存命中率。两个角色共用模型时，按记录的阶段区分。剩余时间根据请求时间和返回的缓存档位估算，缺少档位时显示未知。查看统计不会发送模型请求。`status` 和 `usage` 还会显示当前分支中成功的 `exit_plan_mode`、`enter_plan_mode` 工具回执以及 30 次响应自动审查的次数。`/orchestrator cache` 输出保持不变。
 

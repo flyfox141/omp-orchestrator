@@ -116,6 +116,9 @@ it('routes planner, executor and handback to real targets with independent effor
   const initial = await h.emit('context', { messages: [{ role: 'user', content: 'hello' }] })
   expect(promptOf(initial)).toContain('Current role: Planner')
   expect(promptOf(initial)).toContain('one direct question')
+  expect(promptOf(initial)).toMatch(/manual action.*test result.*feedback.*one direct question/)
+  expect(promptOf(initial)).toContain('Never invent a question')
+  expect(promptOf(initial)).toContain('one short sentence')
   expect(promptOf(initial)).toContain('A todo reminder is not user input')
   expect(promptOf(initial)).toContain('Todos may be stale')
   expect(promptOf(initial)).toContain('reuse existing evidence and plans')
@@ -179,6 +182,7 @@ it('routes planner, executor and handback to real targets with independent effor
   const executing = await h.emit('context', { messages: [] })
   expect(promptOf(executing)).toContain('Current role: Executor')
   expect(promptOf(executing)).not.toContain('one direct question')
+  expect(promptOf(executing)).toContain('one short sentence')
   expect(promptOf(executing)).toContain('Todos may be stale')
   const append = promptOf(executing).match(/todo\((\{[^\n]+\})\)/)?.[1]
   expect(JSON.parse(append ?? 'null')).toEqual({
@@ -966,6 +970,33 @@ it('shows current-branch handoff counts in status and usage without changing cac
   expect(h.ctx.ui.notify.mock.calls.at(-1)?.[0]).toContain(
     '交接统计：exit_plan_mode 0 · enter_plan_mode 1 · 自动审查 0',
   )
+})
+
+it('compacts only native Orchestrator todo reminders and preserves the full reminder for the model', async () => {
+  const h = await start()
+  const todos = [
+    { content: 'Run device test', status: 'in_progress' },
+    { content: 'Review evidence', status: 'pending' },
+  ]
+  const event = { type: 'todo_reminder', todos, attempt: 2, maxAttempts: 5 }
+  const block = { type: 'event', id: 'todo_reminder:1', event }
+  const { compact } = h.present(block)
+  expect(compact.rows).toEqual([])
+  expect(compact.label).toMatch(/2 open.*2\/5.*\/orchestrator todo/)
+  expect(compact.label).not.toContain('Run device test')
+  expect(h.present({ ...block, event: { type: 'ttsr_triggered', rules: [] } })).toBeUndefined()
+  const text = 'You stopped with 2 incomplete todo item(s):\nRun device test\nReview evidence'
+  const reminder = { role: 'developer', content: [{ type: 'text', text }] }
+  const result = await h.emit('context', { messages: [reminder] })
+  expect(result.messages[0].content).toEqual([{ type: 'text', text }])
+  await h.cmd('orchestrator', 'language zh')
+  expect(h.present(block).compact.label).toMatch(/剩余 2 项.*提醒 2\/5/)
+  await handoff(h, 'exit_plan_mode', 'exit', 'Run device test')
+  expect(h.present({ ...block, event: { ...event, todos: todos.slice(1) } }).compact.label).toContain('剩余 1 项')
+  for (const model of [h.foreign, h.model]) {
+    await h.setModel(model)
+    expect(h.present(block)).toBeUndefined()
+  }
 })
 
 it('shows bilingual status, transcript records and footer preferences', async () => {

@@ -99,7 +99,9 @@ export function registerOrchestrator(pi: ExtensionAPI): void {
   const allowances = new Map<string, Allowance>()
   const cancelled = new Set<string>()
   const batches = new Map<string, { size: number; handoff: boolean }>()
-  const transcript: TranscriptMemory = registerHandoffTools(pi, executeHandoff)
+  const transcript: TranscriptMemory = registerHandoffTools(pi, executeHandoff, () =>
+    isOrchestrator(latestCtx?.models.current()),
+  )
   const retired = new Set<string>()
   let ownedKeys: string[] = []
   function cancelPending() {

@@ -4,8 +4,10 @@ import { MAX_EXECUTOR_RESPONSES, PHASE_MARKER } from './policy.js'
 const discussion =
   'Follow the latest user intent. Todos may be stale. Answer standalone questions and stop, even after ' +
   'earlier approval. If the user reconsiders the plan, pause affected work even under an active goal. ' +
-  'A todo reminder is not user input. After answering or while paused, acknowledge it briefly without ' +
-  'tools, todo changes or new handoffs. Resume on explicit instruction. A status-only question during ' +
+  'A todo reminder is not user input. For active work, continue authorized steps and mark only verified ' +
+  'progress. After a standalone answer, while paused or waiting for the user, acknowledge a reminder in ' +
+  'at most one short sentence. Mention only a new blocker or the pending action. Skip counts, recaps, ' +
+  'tools, todo changes and handoffs. Resume on explicit instruction. A status-only question during ' +
   'authorized ongoing work or an active goal allows continuation if direction is unchanged.'
 
 /** Developer-role instructions for the role that owns the next request. */
@@ -19,10 +21,10 @@ export function phasePrompt(phase: Phase, count: number, review: boolean) {
         'acceptance, distinct from implementation checks. In the handoff name that exact item and tell the ' +
         'Executor to leave it open. On return inspect changes and evidence yourself before marking it done.',
       discussion,
-      'Finish independent work first. If only the user can act, decide or confirm, keep blocked todos ' +
-        'and goals open. Use ask for a required decision when available and appropriate. Otherwise end ' +
-        'with one direct question in the user’s language ending in ? or ？, with nothing after it, only ' +
-        'when a real decision is needed.',
+      'Finish independent work first. Keep blocked todos and goals open. Use ask for a required decision ' +
+        'when appropriate. Only if you still need a user decision, manual action, test result or feedback, ' +
+        'end with one direct question in the user’s language about the missing input or outcome, ' +
+        'e.g. “实测时设备有什么反应？” Put nothing after the final ? or ？. Never invent a question to avoid a reminder.',
       'Use current tools and results for permissions. If goal status matters and is unclear, use ' +
         'goal({"op":"get"}) when available. Otherwise deliver normally. ' +
         'If asked and unable to verify, say so briefly. Do not search files or history for live status or ' +

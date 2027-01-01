@@ -80,7 +80,11 @@ export function extensionRows(expanded: boolean, lines: string[], bullet?: strin
  * Registers the two handoff tools, the planner-record renderer and the transcript presenter.
  * Handoffs are executed by the caller, which owns the phase state machine.
  */
-export function registerHandoffTools(pi: ExtensionAPI, execute: HandoffExecutor): TranscriptMemory {
+export function registerHandoffTools(
+  pi: ExtensionAPI,
+  execute: HandoffExecutor,
+  isActive: () => boolean,
+): TranscriptMemory {
   type Handoff = { kind: string; field: 'plan' | 'report'; description: string; detail: string }
   const handoffs: Handoff[] = [
     {
@@ -149,6 +153,12 @@ export function registerHandoffTools(pi: ExtensionAPI, execute: HandoffExecutor)
     if (transcriptIds.size > 200) transcriptIds.delete(transcriptIds.values().next().value!)
   }
   pi.registerTranscriptPresenter((block) => {
+    if (block.type === 'event' && block.event.type === 'todo_reminder' && isActive()) {
+      const { todos, attempt, maxAttempts } = block.event
+      const summary = bi(`剩余 ${todos.length} 项 · 提醒`, `${todos.length} open · reminder`)
+      remember(block.id)
+      return { compact: { label: `TODO · ${summary} ${attempt}/${maxAttempts} · /orchestrator todo`, rows: [] } }
+    }
     if (block.type === 'message') {
       const message = block.message as { customType?: string }
       if (message.customType !== RECORD) return
